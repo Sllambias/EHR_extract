@@ -1,0 +1,479 @@
+# @package _global_
+defaults:
+  - /default
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  population: ${oc.env:EHR_EXTRACT_OUTPUTS}/
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/${hydra:job.config_name}
+  table_save_path: ${paths.output_dir}/table_${hydra:job.config_name}.csv
+  summary_save_path: ${paths.output_dir}/summary_${hydra:job.config_name}.csv
+  discards_save_path: ${paths.output_dir}/discards_${hydra:job.config_name}.json
+
+strict: True
+
+summary_table:
+  # True splits the summary at GA < 259, which needs the column named GA below.
+  make_table: False
+  ignore_columns: [b_cpr, m_cpr, pregnancy_end, pregnancy_start]
+  n_samples: 100000
+
+base_table:
+  population: ${paths.population}
+  population_column: b_cpr
+  tables:
+    - table: ${paths.input_dir_SDS}/mfr.csv
+      columns: {CPR_BARN: b_cpr, CPR_MODER: m_cpr, FOEDSELSDATO: pregnancy_end, GESTATIONSALDER_DAGE: GA}
+    - table: ${paths.input_dir_SDS}/nyfoedte.csv
+      columns: {CPRnummer_Barn: b_cpr, CPRnummer_Mor: m_cpr, FoedselsDato_Barn: pregnancy_end, Gestationsalder: GA}
+  key_columns: [b_cpr, m_cpr, GA, pregnancy_end]
+  dtypes: {b_cpr: string, m_cpr: string, GA: string, pregnancy_end: date}
+  add_columns:
+    - column: pregnancy_start
+      function: find_pregnancy_start
+      args: {birth_date_col: pregnancy_end, GA_days_col: GA, pregnancy_start_col: pregnancy_start}
+      dtype: date
+    - column: GA_weeks
+      function: find_GA_weeks
+      args: {GA_days_col: GA, GA_weeks_col: GA_weeks}
+      dtype: integer
+
+# MFR variables describe the birth, so their window is unbounded. LPR is searched up to the birth.
+time_conditionals:
+  at_birth:
+    min_date: {date_col: null, offset_days: 0}
+    max_date: {date_col: null, offset_days: 0}
+  before_or_during_pregnancy:
+    min_date: {date_col: null, offset_days: 0}
+    max_date: {date_col: pregnancy_end, offset_days: 0}
+
+extract_criteria: []
+
+# LPR rows are the mother's (V_CPR). True when she has a matching record dated up to this child's birth.
+# The code lists in `value` are still to be filled in; an empty list matches nothing.
+conditional_bool_criteria:
+  - name: diabetes
+    key_column: b_cpr
+    match_on: m_cpr
+    time_window: before_or_during_pregnancy
+    conditions:
+      - condition:
+        table:
+          table1: ${paths.input_dir_SDS}/t_diag.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: [V_RECNUM]
+          right_on: [K_RECNUM]
+        match_on: V_CPR
+        column: C_DIAG
+        operator: "startswith"
+        value: ['DE10', 'DE11', 'DE12', 'DE13', 'DE14']
+        date_col: D_INDDTO
+  - name: gestational_diabetes
+    key_column: b_cpr
+    match_on: m_cpr
+    time_window: before_or_during_pregnancy
+    conditions:
+      - condition:
+        table:
+          table1: ${paths.input_dir_SDS}/t_diag.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: [V_RECNUM]
+          right_on: [K_RECNUM]
+        match_on: V_CPR
+        column: C_DIAG
+        operator: "startswith"
+        value: ['DO244']
+        date_col: D_INDDTO
+  # Any A10 (drugs used in diabetes) ATC code in epikur_1-4: the four tables are OR'd.
+  - name: received_diabetes_medicine
+    key_column: b_cpr
+    match_on: m_cpr
+    time_window: before_or_during_pregnancy
+    conditions:
+      - condition:
+        table: ${paths.input_dir_SDS}/epikur_1.csv
+        match_on: cpr
+        column: atc
+        operator: "startswith"
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_2.csv
+        match_on: cpr
+        column: atc
+        operator: "startswith"
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_3.csv
+        match_on: cpr
+        column: atc
+        operator: "startswith"
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_4.csv
+        match_on: cpr
+        column: atc
+        operator: "startswith"
+        value: "A10"
+        date_col: eksd
+
+custom_extract_criteria:
+  ### Mother
+  - name: maternal_age
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: maternal_age
+      dtype: integer
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: ALDER_MODER
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Alder_Mor
+          date_col: FoedselsDato_Barn
+  - name: maternal_height_cm
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: maternal_height_cm
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: HOEJDE_MODER
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Hoejde_Mor
+          date_col: FoedselsDato_Barn
+          filters: [{column: Hoejde_Mor, operator: ">", value: 0}]
+  - name: maternal_weight_kg
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: maternal_weight_kg
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: VAEGT_MODER
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Vaegt_Mor
+          date_col: FoedselsDato_Barn
+          filters: [{column: Vaegt_Mor, operator: ">", value: 0}]
+  - name: maternal_BMI
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: maternal_BMI
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: BMI_MODER
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: BMI_Mor
+          date_col: FoedselsDato_Barn
+          filters: [{column: BMI_Mor, operator: ">", value: 0}]
+  - name: parity
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: parity
+      dtype: integer
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: PARITET
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Paritet
+          date_col: FoedselsDato_Barn
+          filters: [{column: Paritet, operator: ">=", value: 0}]
+
+  ### Pregnancy and delivery
+  # mfr: flerfoldsgraviditet is a diagnosis; nyfoedte: AntalBoernIFoedslen is a count. Kept apart.
+  - name: multiple_pregnancy_diagnosis
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: multiple_pregnancy_diagnosis
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: FLERFOLDSGRAVIDITET
+      date_col: FOEDSELSDATO
+  - name: n_children_in_birth
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: n_children_in_birth
+      dtype: integer
+      table: ${paths.input_dir_SDS}/nyfoedte.csv
+      right_on: CPRnummer_Barn
+      target_col: AntalBoernIFoedslen
+      date_col: FoedselsDato_Barn
+  # mfr MARKOER_KEJSERSNIT and nyfoedte Kejsersnit (SKS code); -1 means no caesarean.
+  - name: kejsersnit
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: kejsersnit
+      dtype: string
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: MARKOER_KEJSERSNIT
+          date_col: FOEDSELSDATO
+          filters: [{column: MARKOER_KEJSERSNIT, operator: "!=", value: "-1"}]
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Kejsersnit
+          date_col: FoedselsDato_Barn
+          filters: [{column: Kejsersnit, operator: "!=", value: "-1"}]
+  # Needs the FK_MFR -> PK_MFR link to reach the child's CPR.
+  - name: due_date
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: due_date
+      dtype: date
+      table:
+        table1: ${paths.input_dir_SDS}/hjemmefoedsler_blanket.csv
+        table2: ${paths.input_dir_SDS}/mfr.csv
+        left_on: [CPR_MODER]
+        right_on: [CPR_MODER]
+      right_on: CPR_BARN
+      target_col: TERMINSDATO
+      date_col: FOEDSELSDATO
+
+  ### Child
+  - name: child_sex
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: child_sex
+      dtype: string
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: KOEN_BARN
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Koen_Barn
+          date_col: FoedselsDato_Barn
+  - name: birth_weight_g
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: birth_weight_g
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: VAEGT_BARN
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Vaegt_Barn
+          date_col: FoedselsDato_Barn
+          filters: [{column: Vaegt_Barn, operator: ">", value: 0}]
+  - name: birth_length_cm
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: birth_length_cm
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: LAENGDE_BARN
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Laengde_Barn
+          date_col: FoedselsDato_Barn
+          filters: [{column: Laengde_Barn, operator: ">", value: 0}]
+  - name: head_circumference_cm
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: head_circumference_cm
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: HOVEDOMFANG
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Hovedomfang
+          date_col: FoedselsDato_Barn
+          filters: [{column: Hovedomfang, operator: ">", value: 0}]
+  - name: abdominal_circumference_cm
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: abdominal_circumference_cm
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: ABDOMINALOMFANG
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Abdominalomfang
+          date_col: FoedselsDato_Barn
+          filters: [{column: Abdominalomfang, operator: ">", value: 0}]
+  - name: apgar_5min
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: apgar_5min
+      dtype: integer
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: APGARSCORE_EFTER5MINUTTER
+          date_col: FOEDSELSDATO
+          filters: [{column: APGARSCORE_EFTER5MINUTTER, operator: "<", value: 99}]
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Apgarscore
+          date_col: FoedselsDato_Barn
+          filters: [{column: Apgarscore, operator: ">=", value: 0}]
+  - name: placenta_weight_g
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: placenta_weight_g
+      dtype: float
+      sources:
+        - table: ${paths.input_dir_SDS}/mfr.csv
+          right_on: CPR_BARN
+          target_col: PLACENTAVAEGT
+          date_col: FOEDSELSDATO
+        - table: ${paths.input_dir_SDS}/nyfoedte.csv
+          right_on: CPRnummer_Barn
+          target_col: Placentavaegt
+          date_col: FoedselsDato_Barn
+          filters: [{column: Placentavaegt, operator: ">", value: 0}]
+
+  ### Complications recorded in mfr only (1997-2018), kept as the raw register values
+  - name: abruptio
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: abruptio
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: ABRUPTIO
+      date_col: FOEDSELSDATO
+  - name: polyhydramnios
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: polyhydramnios
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: POLYHYDRAMNIOS
+      date_col: FOEDSELSDATO
+  - name: umbilical_cord_prolapse
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: umbilical_cord_prolapse
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: NAVLESNORSFREMFALD
+      date_col: FOEDSELSDATO
+  - name: marker_accreta
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: marker_accreta
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: MARKOER_ACCRETA
+      date_col: FOEDSELSDATO
+  - name: marker_post_partum_bleeding
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: marker_post_partum_bleeding
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: MARKOER_POST_PARTUM_BLOEDNING
+      date_col: FOEDSELSDATO
+  - name: marker_pregnancy_complication
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: marker_pregnancy_complication
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: MARKOER_GRAVIDITETSKOMPLIKATIO
+      date_col: FOEDSELSDATO
+  - name: marker_haemoperitoneum
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: marker_haemoperitoneum
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: MARKOER_HAEMOPERITONEUM
+      date_col: FOEDSELSDATO
+  - name: marker_infections
+    time_window: at_birth
+    function: extract_filtered_values
+    args:
+      left_on: b_cpr
+      new_col_name: marker_infections
+      dtype: string
+      table: ${paths.input_dir_SDS}/mfr.csv
+      right_on: CPR_BARN
+      target_col: MARKOER_INFEKTIONER
+      date_col: FOEDSELSDATO
