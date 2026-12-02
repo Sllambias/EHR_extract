@@ -13,8 +13,8 @@ paths:
 
 custom_split_fn: preterm_custom1 
 
-update_train_split: ${paths.split_dir}/split_preterm_custom1/train_split_0.15_2026-08-24.csv
-update_test_split: ${paths.split_dir}/split_preterm_custom1/test_split_0.15_2026-08-24.csv
+update_train_split: ${paths.split_dir}/split_preterm_custom1/train_split_0_2026-08-24.csv
+update_test_split: ${paths.split_dir}/split_preterm_custom1/test_split_0_2026-08-24.csv
 
 population: 
   population_key: CPR_MOR
