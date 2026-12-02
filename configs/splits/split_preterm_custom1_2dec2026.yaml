@@ -6,8 +6,9 @@ defaults:
 paths:
   input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
   input_dir_SP: /storage/archive/UCPH/DeepFetal/SP/tables
-  output_dir: /projects/users/data/UCPH/DeepFetal/projects/common/splits/${hydra:job.config_name}
-  img_sequence_predictions: /projects/users/data/UCPH/DeepFetal/projects/common/cervix_classification/cervix_preds_v3.csv
+  split_dir: /projects/users/data/UCPH/DeepFetal/projects/common/splits
+  output_dir: ${paths.split_dir}/${hydra:job.config_name}
+  img_sequence_predictions: /storage/archive/UCPH/DeepFetal/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_outputs.csv
   imaging_table: /projects/users/data/UCPH/DeepFetal/ultrasound/tables/database_snapshots/all_images_2026-11-11.csv
 
 custom_split_fn: preterm_custom1 
@@ -130,9 +131,9 @@ population:
     - function: find_images_with_predicted_classes
       args:
         table: ${paths.img_sequence_predictions}
-        classes: [1]
+        classes: [12]
         image_path_column: file_path
-        class_column: is_cervix
+        class_column: max_pred
         population_image_path_column: ${population.file_path_key}
 
 holdout_frac: 0
