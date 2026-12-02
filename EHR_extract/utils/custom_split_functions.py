@@ -30,12 +30,13 @@ def preterm_custom1(cfg, population):
     )
 
     # First get all hashed CPRs with cervix scan within week range
+    cervix_images_within_timerange = img_population
     for custom_cfg in cfg.get("imaging_matching_criteria", {}):
         fn = custom_functions[custom_cfg.function]
         args = custom_cfg.args
         cervix_images_within_timerange, _ = fn(
             **args,
-            population=img_population,
+            population=cervix_images_within_timerange,
             population_key_column=cfg.population_key,
         )
 
@@ -44,7 +45,8 @@ def preterm_custom1(cfg, population):
         criterion_population = set()
         for condition in criterion.conditions:
             if "standard" in condition.keys():
-                matched_ids = handle_standard_condition(condition, population, "CPR_BARN", "CPR_BARN", False)
+                table = handle_standard_condition(condition, population, "CPR_BARN", "CPR_BARN", False)
+                matched_ids = set(table[condition.match_on])
                 conditional = condition.standard
             elif "custom" in condition.keys():
                 fn = custom_functions[condition.function]

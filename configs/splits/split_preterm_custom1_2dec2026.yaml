@@ -67,7 +67,7 @@ population:
           function: match_value_with_child_cpr_on_birthdate
           args:
             value: [0.0, 1.0]
-            operator: in
+            operator: [in, any]
             value_table_path: ${paths.input_dir_SP}/Mor - Obstetrisk Historik DEL 1.csv
             value_column: Para
             value_time_column: Kontakt dato
@@ -80,7 +80,7 @@ population:
           function: match_value_with_child_cpr_on_birthdate
           args:
             value:
-            operator: "not missing"
+            operator: [not missing, any]
             value_table_path: ${paths.input_dir_SP}/Mor - Obstetrisk Historik DEL 1.csv
             value_column: Para
             value_time_column: Kontakt dato
@@ -93,7 +93,7 @@ population:
           function: match_value_with_child_cpr_on_birthdate
           args:
             value: DZ340 #Førstegangsfødende
-            operator: "=="
+            operator: ["==", any]
             value_table_path: ${paths.input_dir_SP}/Mor - CPMI - Diagnoseliste.csv
             value_column: Diagnosekode
             value_time_column: Noteret_dato
