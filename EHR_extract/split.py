@@ -18,6 +18,28 @@ load_dotenv()
 custom_split_functions = {"preterm_custom1": preterm_custom1, "kfold": kfold}
 
 
+def extend_previous_splits(train_df, test_df, previous_train_path, previous_test_path, population_key):
+    """Keep every ID of the previous splits in its old split. Only IDs in neither previous split come from the new ones."""
+    if not (previous_train_path and previous_test_path):
+        raise ValueError("Extending splits needs both update_train_split and update_test_split")
+    previous_train_df = pl.read_csv(previous_train_path, columns=[population_key], infer_schema=False)
+    previous_test_df = pl.read_csv(previous_test_path, columns=[population_key], infer_schema=False)
+    previous_ids = pl.concat([previous_train_df, previous_test_df])[population_key]
+    assert not previous_train_df[population_key].is_in(previous_test_df[population_key].implode()).any(), (
+        "polution between the previous train & test splits"
+    )
+
+    train_df = train_df.select(pl.col(population_key).cast(pl.String))
+    test_df = test_df.select(pl.col(population_key).cast(pl.String))
+    new_train_df = train_df.filter(~pl.col(population_key).is_in(previous_ids.implode()))
+    new_test_df = test_df.filter(~pl.col(population_key).is_in(previous_ids.implode()))
+    print(
+        f"Kept {len(previous_train_df)} train and {len(previous_test_df)} test IDs from the previous splits. "
+        f"Added {len(new_train_df)} new train and {len(new_test_df)} new test IDs."
+    )
+    return pl.concat([previous_train_df, new_train_df]), pl.concat([previous_test_df, new_test_df])
+
+
 def create_splits(
     population_cfg,
     update_train_split: bool = False,
@@ -31,7 +53,13 @@ def create_splits(
     rng = np.random.default_rng(seed=seed)
 
     if custom_split_fn is not None:
-        return custom_split_functions[custom_split_fn](population_cfg, population=population)
+        split_fn = custom_split_functions[custom_split_fn]
+        if not (update_train_split or update_test_split):
+            return split_fn(population_cfg, population=population)
+        train_df, test_df = split_fn(population_cfg, population=population)
+        return extend_previous_splits(
+            train_df, test_df, update_train_split, update_test_split, population_cfg.population_key
+        )
 
     if update_splits_negative:
         prev_train_population = set(pl.read_csv(update_splits_negative["train_split"])[population_cfg.population_key])
