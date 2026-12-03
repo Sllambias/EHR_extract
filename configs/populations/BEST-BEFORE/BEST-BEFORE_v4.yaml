@@ -11,16 +11,16 @@ paths:
   distribution_save_path: ${paths.output_dir}/${hydra:job.config_name}_distribution
   holdout_csv: /projects/users/data/UCPH/DeepFetal/projects/common/splits/split_V4-1/test_split_0.15_2026-11-16.csv
   img_sequence_predictions: /storage/archive/UCPH/DeepFetal/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_outputs.csv
-  imaging_table: /projects/users/data/UCPH/DeepFetal/ultrasound/tables/database_snapshots/all_images_2026-08-24.csv
+  imaging_table: /projects/users/data/UCPH/DeepFetal/ultrasound/tables/database_snapshots/all_images_2026-11-11.csv
 
 strict: True
 
-population: 
+population:
   population_key: CPR_BARN
   split_key: CPR_MOR
   file_path_key: FILE_PATH
   deduplication_key: CPR_BARN
-  tables: 
+  tables:
     - table: ${paths.input_dir_SDS}/mfr.csv
       columns:
         CPR_BARN: CPR_BARN
@@ -57,8 +57,8 @@ conditional_criteria:
   # A birth before 34+0 cannot have a scan at 34-37 weeks, so it is removed here.
   # The scan-time window (34+0 to 37+6) is applied in imaging_matching_criteria.
   - action: exclude
-    conditions: 
-      - standard: 
+    conditions:
+      - standard:
         table: population
         match_on: CPR_BARN
         column: GA
@@ -70,6 +70,7 @@ conditional_criteria:
         column: GA
         operator: "<"
         value: 238
+
   # Apgar score at 5 minutes: from Fødselsresume, else from nyfoedte.csv, else from mfr.csv
   - action: add_column
     name: APGAR_5
@@ -134,15 +135,53 @@ conditional_criteria:
         date_col: StartDato_Kontakt
         time_window: birth_to_day_28
 
+  # Days in neonatal ward (mfr only, 2009-2018). Raw value; NICU admission = days > 0
+  - action: add_column
+    name: NICU_DAYS
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: SENGEDAGE_NEONATALAFDELING_BARN
+
+  # Live birth or stillbirth: from mfr, else from nyfoedte. Raw value, coding to be checked
+  - action: add_column
+    name: LIVE_OR_STILLBIRTH
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: LEVENDE_ELLER_DOEDFOEDT
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: LevendefoedtDoedfoedt
+
+  # Umbilical arterial pH (SP, 2 regions, 2016+). Raw value; decimal comma or dot, cleaned later
+  - action: add_column
+    name: PH_ARTERIAL
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 2.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: BABY_Fødsel_ID
+          right_on: BABY_Fødsel_ID
+        match_on: BABY_CPR
+        column: Navn
+        operator: "=="
+        value: Arterie pH
+        retrieve: Værdi
+        date_col: Dato
+
 
 imaging_table:
   table: ${paths.imaging_table}
   columns:
-    CPR_MOR: phair_hash
+    CPR_MOR: file_hash  # new uniform hash (was phair_hash)
     FILE_PATH: file_path
     STUDY_DATE: study_date
     NO_OCR_FILE_PATH: no_ocr_preprocessed_file_path
-
 
 imaging_matching_criteria:
   # Keep only images taken at GA 34+0 to 37+6 (238-265 days) at scan time.
