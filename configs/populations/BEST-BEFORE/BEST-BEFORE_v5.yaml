@@ -86,6 +86,7 @@ conditional_criteria:
           right_on: BABY_Fødsel_ID
         match_on: BABY_CPR
         retrieve: Apgar 5
+        date_col: Placenta dato  # 38 babies have 2 different Apgar 5 in SP: keep the latest
       - standard: or
         table: ${paths.input_dir_SDS}/nyfoedte.csv
         match_on: CPRnummer_Barn
