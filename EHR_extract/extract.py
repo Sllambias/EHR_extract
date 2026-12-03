@@ -77,6 +77,7 @@ def handle_standard_condition(condition, population, population_key_column, popu
         table = population.clone()
     else:
         columns = [condition.match_on, condition.get("column"), condition.get("retrieve"), condition.get("date_col")]
+        columns = list(dict.fromkeys(columns + [f.column for f in (condition.get("filters") or [])]))
         table = load_table(condition.table, strict=strict, columns=columns)
     logging.debug(
         f"Table rows / unique IDs total: {len(table)} / {table[condition.match_on].n_unique()} \
@@ -97,6 +98,20 @@ def handle_standard_condition(condition, population, population_key_column, popu
         logging.debug(
             f"Table rows / unique IDs matching population IDs: {len(table)} / {table[condition.match_on].n_unique()} \
                 after filtering on {condition.column} {condition.operator} {condition.value}"
+        )
+
+    # Extra row-level filters, applied to the same rows as the operator (e.g. diagnosis type A or B)
+    for f in condition.get("filters") or []:
+        py_operator = get_python_operator(f.operator)
+        value = f.get("value")
+        if OmegaConf.is_config(value):
+            value = OmegaConf.to_container(value)
+        if f.operator in [">", "<", ">=", "<="]:
+            table = filter_numeric_rows(table, f.column)
+        table = table.filter(py_operator(pl.col(f.column), value))
+        logging.debug(
+            f"Table rows / unique IDs: {len(table)} / {table[condition.match_on].n_unique()} \
+                after filter {f.column} {f.operator} {value}"
         )
 
     if condition.get("time_window", None) is not None:
