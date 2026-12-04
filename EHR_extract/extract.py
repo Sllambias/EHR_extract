@@ -39,7 +39,10 @@ load_dotenv()
 Plugins.instance().register(RecursiveSearchpathPlugin)
 
 
+from EHR_extract.utils.custom_find_functions import find_pregnancies_with_required_views
+
 custom_functions = {
+    "find_pregnancies_with_required_views": find_pregnancies_with_required_views,
     "find_close_births": find_close_births,
     "find_images_within_time_windows": find_images_within_time_windows,
     "find_images_with_predicted_classes": find_images_with_predicted_classes,
