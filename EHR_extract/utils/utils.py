@@ -140,6 +140,11 @@ def load_table(
     )
 
 
+def to_number(col: pl.Expr) -> pl.Expr:
+    """Parse a column as a number; accepts a decimal comma ("7,20") as well as a dot ("7.20")."""
+    return col.cast(pl.String).str.strip_chars().str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
+
+
 def get_python_operator(operator_str):
     if operator_str == "in":
         return lambda col, val: col.is_in(val)
@@ -156,16 +161,16 @@ def get_python_operator(operator_str):
     elif operator_str == "!=":
         return lambda col, val: col.cast(pl.String) != val
     elif operator_str == ">":
-        return lambda col, val: col.cast(pl.Float64, strict=False) > val
+        return lambda col, val: to_number(col) > val
     elif operator_str == "<":
-        return lambda col, val: col.cast(pl.Float64, strict=False) < val
+        return lambda col, val: to_number(col) < val
     elif operator_str == ">=":
-        return lambda col, val: col.cast(pl.Float64, strict=False) >= val
+        return lambda col, val: to_number(col) >= val
     elif operator_str == "<=":
-        return lambda col, val: col.cast(pl.Float64, strict=False) <= val
+        return lambda col, val: to_number(col) <= val
     elif operator_str == "between":
         # Inclusive range: value is [low, high]
-        return lambda col, val: col.cast(pl.Float64, strict=False).is_between(val[0], val[1], closed="both")
+        return lambda col, val: to_number(col).is_between(val[0], val[1], closed="both")
     elif operator_str == "not_null":
         return lambda col, val: col.is_not_null()
     elif operator_str == "startswith_any":
@@ -179,7 +184,7 @@ def get_python_operator(operator_str):
 
 
 def filter_numeric_rows(table, column):
-    table = table.with_columns(parsed=pl.col(column).cast(pl.Float64, strict=False))
+    table = table.with_columns(parsed=to_number(pl.col(column)))
     table = table.filter(pl.col("parsed").is_not_null())
     table = table.drop("parsed")
     return table
