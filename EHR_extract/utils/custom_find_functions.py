@@ -752,3 +752,76 @@ def extract_latest_value(
                 fb_col
             )
     return main_table
+
+
+def find_pregnancies_with_required_views(
+    table,
+    class_column,
+    image_path_column,
+    population_image_path_column,
+    scan_date_column,
+    required_views,
+    population,
+    population_key_column,
+    scan_selection="first",
+    keep_images="all",
+):
+    """Keep children whose scan(s) contain the required views.
+
+    A scan is one child + one scan date. A scan is complete if, for every group in
+    required_views ({classes: [...], min: k}), it has at least k different classes of that group.
+    scan_selection: "first" -> keep the child if its first scan is complete (cohort F/G);
+                    "any"   -> keep the child if any scan is complete (cohort H).
+    keep_images:    "all"   -> keep all images of kept children;
+                    "complete_scans" -> keep only images from complete scans.
+    """
+    discard_stats = {"n_population_before_discard": len(population)}
+    key, date, path = population_key_column, scan_date_column, population_image_path_column
+
+    preds = load_table(table, columns=[class_column, image_path_column]).select(
+        pl.col(image_path_column).alias(path),
+        pl.col(class_column).cast(pl.Int64, strict=False).alias("_view"),
+    ).unique(subset=path, keep="first")
+
+    scans = (
+        population.select(key, date, path)
+        .join(preds, on=path, how="left")
+        .group_by([key, date])
+        .agg(pl.col("_view").drop_nulls().unique().alias("_views"))
+    )
+    complete = pl.lit(True)
+    for group in required_views:
+        classes = [int(c) for c in group["classes"]]
+        k = int(group.get("min", len(classes)))
+        complete = complete & (pl.col("_views").list.eval(pl.element().is_in(classes)).list.sum() >= k)
+    scans = scans.with_columns(complete.alias("_complete"))
+
+    if scan_selection == "first":
+        first = scans.sort([key, date]).group_by(key, maintain_order=True).first()
+        kept = first.filter(pl.col("_complete")).get_column(key)
+    elif scan_selection == "any":
+        kept = scans.filter(pl.col("_complete")).get_column(key).unique()
+    else:
+        raise ValueError(f"unknown scan_selection: {scan_selection}")
+
+    if keep_images == "all":
+        population = population.filter(pl.col(key).is_in(kept.implode()))
+    elif keep_images == "complete_scans":
+        good = scans.filter(pl.col("_complete") & pl.col(key).is_in(kept.implode())).select(key, date)
+        population = population.join(good, on=[key, date], how="semi")
+    else:
+        raise ValueError(f"unknown keep_images: {keep_images}")
+
+    logging.info(
+        f"find_pregnancies_with_required_views: {population[key].n_unique()} children kept "
+        f"(scan_selection={scan_selection}, keep_images={keep_images})"
+    )
+    discard_stats.update(
+        {
+            "criteria": "find_pregnancies_with_required_views",
+            "discards": "N/A",
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats
+
