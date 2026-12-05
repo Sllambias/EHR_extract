@@ -760,6 +760,7 @@ conditional_criteria:
         match_on: CPR_BARN
         column: FK_MFR
         operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
       - standard: or
         table: ${paths.input_dir_SDS}/nyfoedte.csv
         match_on: CPRnummer_Barn
@@ -779,11 +780,28 @@ conditional_criteria:
         operator: "=="
         value: Ja
 
-  # Operative vaginal delivery (vacuum KMAE, forceps KMAF): 2019+ only for now
+  # Operative vaginal delivery: mfr VAKUUMEKSTRAKTION or TANG_FORLOESNING filled (2009-2018),
+  # or procedure KMAE (vacuum) / KMAF (forceps) in mor_procedurer (2019+)
   - action: add_column
     name: OPVAG
     conditions:
       - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: VAKUUMEKSTRAKTION
+        operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
+        filters:
+          - {column: VAKUUMEKSTRAKTION, operator: not_in, value: [" ", "", "."]}
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: TANG_FORLOESNING
+        operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
+        filters:
+          - {column: TANG_FORLOESNING, operator: not_in, value: [" ", "", "."]}
+      - standard: or
         table:
           table1: ${paths.input_dir_SDS}/mor_procedurer.csv
           table2: ${paths.input_dir_SDS}/nyfoedte.csv
@@ -1095,7 +1113,7 @@ conditional_criteria:
         operator: startswith_any
         value: [DO73, O73]
 
-  # Maternal blood transfusion, BOQA, BOQB, BOUA, BOUB: 2019+ only for now
+  # Maternal blood transfusion, BOQA, BOQB, BOUA, BOUB: 2019+ only (2009-2018 needs the mother's LPR2 contacts, not linkable here)
   - action: add_column
     name: TRANSFUSION
     conditions:
