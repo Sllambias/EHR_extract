@@ -119,8 +119,6 @@ def main(cfg: DictConfig) -> None:
 
     timestamp = datetime.today().strftime("%Y-%m-%d")
 
-    # a split function that returns ONE table (one row per individual with its "split" group and test-set columns)
-    # is written as a single split assignment file, to be used with paths.split_assignment_csv in extract.py
     if isinstance(splits, pl.DataFrame):
         assignment_path = os.path.join(cfg.paths.output_dir, f"split_assignment_{timestamp}.csv")
         if os.path.exists(assignment_path):

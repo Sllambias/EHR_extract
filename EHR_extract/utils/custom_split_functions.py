@@ -6,7 +6,7 @@ import yaml
 from datetime import datetime
 from EHR_extract.extract import handle_standard_condition
 from EHR_extract.utils.custom_find_functions import (
-    _parse_date,
+    parse_date,
     find_images_with_predicted_classes,
     find_images_within_time_windows,
     match_images_with_child,
@@ -120,7 +120,7 @@ def kfold(cfg, population):
     assert len(set(test_ids)) == len(set_of_hashes), "something funky happened here"
 
 
-def _normalise_institution(name):
+def normalise_institution(name):
     """Institution name in a form that is easy to compare: lower case, no spaces at the ends, and every run
     of spaces inside the name turned into one space.
     E.g. "HERLEV HOSPITAL  FØTALMEDICIN" and "Herlev Hospital Føtalmedicin" both give "herlev hospital føtalmedicin".
@@ -133,12 +133,8 @@ def _test_hospital_institutions(th, per_institution):
     th: the config's test_hospitals block (mapping_file, sites, institutions).
     per_institution: one row per institution name in the image database, with its images and mothers.
     Used by test_hospitals and hospital_and_random_test_sets."""
-    # institution names that belong to the test hospitals.
-    # Names are compared NORMALISED (case and extra spaces ignored), so e.g. an upper-case or double-space
-    # variant of a held-out hospital's name is still recognised. A name that is still not found is NOT a
-    # test hospital (its mothers go to train), so all such names are logged below with their image counts.
     sites = set(th.get("sites") or [])
-    raw_institutions = {_normalise_institution(n) for n in (th.get("institutions") or [])}
+    raw_institutions = {normalise_institution(n) for n in (th.get("institutions") or [])}
     names = set()           # institution names (as written in the image database) of the test hospitals
     site_of = {}            # normalised institution name -> site, from the mapping
     if th.get("mapping_file"):
@@ -148,7 +144,7 @@ def _test_hospital_institutions(th, per_institution):
         for name, entry in mapping.items():
             entry = entry if isinstance(entry, dict) else {}
             site = entry["site"] if "site" in entry else ("" if name is None else str(name))
-            norm = _normalise_institution(name)
+            norm = normalise_institution(name)
             if norm in site_of and site_of[norm] != site:
                 conflicts.append(f"'{name}' -> {site} (another spelling already maps to {site_of[norm]})")
             site_of.setdefault(norm, site)
@@ -164,7 +160,7 @@ def _test_hospital_institutions(th, per_institution):
 
     unmapped = []
     for row in per_institution.iter_rows(named=True):
-        norm = _normalise_institution(row["institution"])
+        norm = normalise_institution(row["institution"])
         if norm in raw_institutions or site_of.get(norm) in sites:
             names.add(row["institution"])          # a test hospital
         elif site_of and norm not in site_of:
@@ -204,7 +200,6 @@ def test_hospitals(cfg, population):
     population = merge_population_tables(cfg.tables, population=population, strict=False)
     all_mothers = set(population.get_column(key).drop_nulls().to_list())
 
-    # mother x institution pairs of the image database (2 columns, read lazily)
     img = cfg.imaging_table
     mother_col, inst_col = img.columns[key], img.columns["INSTITUTION_NAME"]
     images = (pl.scan_csv(img.table, infer_schema=False)
@@ -276,7 +271,7 @@ def hospital_and_random_test_sets(cfg, population):
     img = cfg.imaging_table
     images = (pl.scan_csv(img.table, infer_schema=False)
                 .select(pl.col(img.columns[key]).alias(key), pl.col(img.columns["INSTITUTION_NAME"]).alias("institution"),
-                        _parse_date(img.columns["STUDY_DATE"]).dt.year().alias("year")))
+                        parse_date(img.columns["STUDY_DATE"]).dt.year().alias("year")))
     pairs, per_institution = pl.collect_all([
         images.unique(),                                                # mother x institution x year
         images.group_by("institution").agg(pl.len().alias("images"),   # images and mothers per institution name

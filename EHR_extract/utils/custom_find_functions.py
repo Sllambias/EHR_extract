@@ -371,12 +371,9 @@ def find_images_with_predicted_classes(
     return population, discard_stats
 
 
-def _parse_date(column):
+def parse_date(column):
     """Text or date column -> Date. Accepts 2019-03-01, 2019-03-01 10:00:00, 20190301 and 01MAR2019."""
-    # Read the value as text and remove spaces around it
     c = pl.col(column).cast(pl.String).str.strip_chars()
-    # Try the formats one after the other; the first one that gives a date is used:
-    #   2019-03-01 (also with a time after it) | 20190301 | 01MAR2019
     return pl.coalesce(
         c.str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False),
         c.str.to_date("%Y%m%d", strict=False),
@@ -384,12 +381,10 @@ def _parse_date(column):
     )
 
 
-def _load_event_table(src, columns):
+def load_event_table(src, columns):
     """The table with the event codes. The date column may be missing here (then it is taken from the
     mapping table, e.g. LPR2: D_INDDTO is in t_adm, not in t_diag)."""
-    # Read only the needed columns: the codes, the date (if any) and the linking ID
     table = load_table(src["table"], columns=columns)
-    # Stop with a clear message if the code column or the linking ID column is missing
     for c in (src["code_column"], columns[-1]):
         if c not in table.columns:
             raise ValueError(f"find_images_before_event: column '{c}' not found in {src['table']}. "
@@ -397,17 +392,14 @@ def _load_event_table(src, columns):
     return table
 
 
-def _load_mapping_table(src, columns, date_col, event_table):
+def load_event_table(src, columns, date_col, event_table):
     """The linking table (t_adm / nyfoedte); also reads the date column when the event table does not have it."""
-    # If the date is not in the event table, read it from the linking table instead
-    # (LPR2: the admission date D_INDDTO is in t_adm, not in t_diag)
     if date_col and date_col not in event_table.columns:
         columns = columns + [date_col]
     return load_table(src["mapping_table"], columns=columns)
 
 
-def _check_date_column(src, date_col, table):
-    # After joining the two tables, the date column must exist in one of them
+def check_date_column(src, date_col, table):
     if date_col and date_col not in table.columns:
         raise ValueError(f"find_images_before_event: date column '{date_col}' found neither in {src['table']} "
                          f"nor in {src['mapping_table']}. Check date_column in the YAML.")
@@ -450,7 +442,7 @@ def find_images_before_event(
     #     _birth = birth date, _start = first day of the pregnancy (birth date - GA)
     children = (population.select([population_key_column, mother_column, birthday_column, ga_column])
                           .unique(subset=population_key_column)
-                          .with_columns(_parse_date(birthday_column).alias("_birth"),
+                          .with_columns(parse_date(birthday_column).alias("_birth"),
                                         pl.col(ga_column).cast(pl.String).cast(pl.Float64, strict=False).alias("_ga"))
                           .with_columns((pl.col("_birth") - pl.duration(days=pl.col("_ga"))).alias("_start")))
     # --- Step 2: collect the events of every source in `sources` (from the YAML).
@@ -482,14 +474,14 @@ def find_images_before_event(
             assert src.get("date_column"), (
                 f"find_images_before_event: date_column is required for LPR sources - missing in source "
                 f"{src.get('table')}")
-            table = _load_event_table(src, cols + [src["id_column"]])
+            table = load_event_table(src, cols + [src["id_column"]])
             # keep only the rows with one of the event codes
             table = table.filter(op(pl.col(src["code_column"]), codes))
-            mapping = _load_mapping_table(src, [src["mapping_id_column"], src["mapping_mother_column"]], date_col, table)
+            mapping = load_mapping_table(src, [src["mapping_id_column"], src["mapping_mother_column"]], date_col, table)
             # record number -> mother's ID (and the date, if it is in t_adm)
             table = table.join(mapping, left_on=src["id_column"], right_on=src["mapping_id_column"])
-            _check_date_column(src, date_col, table)
-            table = table.with_columns((_parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
+            check_date_column(src, date_col, table)
+            table = table.with_columns((parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
             # mother -> all her children (pregnancies) in the population
             table = table.join(children, left_on=src["mapping_mother_column"], right_on=mother_column)
             # keep the event only if its date falls inside THIS pregnancy:
@@ -497,10 +489,6 @@ def find_images_before_event(
             # (lookback_days >= 0 also catches e.g. an abdominal cerclage placed before the pregnancy)
             lookback = pl.duration(days=int(src["lookback_days"]))
             in_pregnancy = (pl.col("_date") >= pl.col("_start") - lookback) & (pl.col("_date") <= pl.col("_birth"))
-            # An EMPTY or UNREADABLE date (e.g. a format _parse_date does not know) cannot be placed in a pregnancy.
-            # Such a row is NOT dropped (that would make the pregnancy look event-free and keep images taken
-            # after the event): it is kept as an UNDATED event for every pregnancy of that mother, so those
-            # pregnancies lose all their images unless they also have a dated placement. Logged with examples.
             undated = pl.col("_date").is_null()
             n_undated = table.filter(undated).select(src["mapping_mother_column"]).n_unique()
             if n_undated:
@@ -512,25 +500,25 @@ def find_images_before_event(
             table = table.filter(undated | in_pregnancy)
             child_col = population_key_column
         elif src["link"] == "birth_id":
-            table = _load_event_table(src, cols + [src["birth_id_column"]])
+            table = load_event_table(src, cols + [src["birth_id_column"]])
             table = table.filter(op(pl.col(src["code_column"]), codes))
-            mapping = _load_mapping_table(src, [src["mapping_birth_id_column"], src["mapping_child_column"]], date_col, table)
+            mapping = load_mapping_table(src, [src["mapping_birth_id_column"], src["mapping_child_column"]], date_col, table)
             table = table.join(mapping, left_on=src["birth_id_column"], right_on=src["mapping_birth_id_column"])
             # keep only the children that are in the population (nyfoedte covers the whole registry)
             table = table.filter(pl.col(src["mapping_child_column"]).cast(pl.String)
                                    .is_in(children[population_key_column].cast(pl.String).implode()))
-            _check_date_column(src, date_col, table)
-            table = table.with_columns((_parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
+            check_date_column(src, date_col, table)
+            table = table.with_columns((parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
             child_col = src["mapping_child_column"]
         # Birth-linked sources (mor_procedurer, mor_diagnoser): birth ID -> the child directly,
         # so no date window is needed
         elif src["link"] == "birth_id":
-            table = _load_event_table(src, cols + [src["birth_id_column"]])
+            table = load_event_table(src, cols + [src["birth_id_column"]])
             table = table.filter(op(pl.col(src["code_column"]), codes))
-            mapping = _load_mapping_table(src, [src["mapping_birth_id_column"], src["mapping_child_column"]], date_col, table)
+            mapping = load_mapping_table(src, [src["mapping_birth_id_column"], src["mapping_child_column"]], date_col, table)
             table = table.join(mapping, left_on=src["birth_id_column"], right_on=src["mapping_birth_id_column"])
-            _check_date_column(src, date_col, table)
-            table = table.with_columns((_parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
+            check_date_column(src, date_col, table)
+            table = table.with_columns((parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
             child_col = src["mapping_child_column"]
         else:
             # only 'lpr' and 'birth_id' are known
@@ -553,7 +541,7 @@ def find_images_before_event(
 
     # --- Step 4: decide for every image row
     # before = the scan was taken before the placement date (on the same day only if keep_same_day)
-    scan = _parse_date(study_date_column)
+    scan = parse_date(study_date_column)
     before = (scan <= pl.col("_first_placement")) if keep_same_day else (scan < pl.col("_first_placement"))
     # attach each child's first placement date to its image rows
     population = population.with_columns(pl.col(population_key_column).cast(pl.String).alias("_child"))
@@ -591,7 +579,6 @@ def find_close_births(
     population,
     population_key_column,
 ):
-    # Sort by mother and birth date
     population = set(population.get_column(population_key_column))
     py_operator = get_python_operator(operator)
     table_path = table
@@ -601,14 +588,12 @@ def find_close_births(
     table = table.with_columns(pl.col(delivery_date_column).str.to_date())
     table = table.sort([mom_column, delivery_date_column])
 
-    # Calculate difference between consecutive births for each mother
     table = table.with_columns(
         diff=pl.col(delivery_date_column).diff().over(mom_column),
         prev_child_ID=pl.col(match_on).shift(1).over(mom_column),
         prev_child_birth_ID=pl.col(birth_id_column).shift(1).over(mom_column),
     )
     # Filter to find children with siblings born less than 40 weeks apart
-    # 40 weeks = 280 days
     close_siblings = table.filter(
         (py_operator(pl.col("diff").dt.total_days(), value)) & (pl.col(birth_id_column) != pl.col("prev_child_birth_ID"))
     )
@@ -637,15 +622,11 @@ def find_duplicated_ids(table, match_on, id_columns, population, population_key_
     table_path = table
     table = load_table(table, columns=[match_on, id_columns])
     logging.debug(f"Table rows total: {len(table)} for table: {table_path}")
-    # id_columns may be one column name or a list of names: make it a list
     id_columns = [id_columns] if isinstance(id_columns, str) else list(id_columns)
-    # optional: ignore rows with an empty id (they cannot be grouped into a birth)
     if ignore_null_ids:
         table = table.filter(pl.all_horizontal([pl.col(c).is_not_null() for c in id_columns]))
-    # size of each group: number of rows (default, as before) or number of different children
     group_size = pl.col(match_on).n_unique() if count_distinct_children else pl.len()
     duplicated_ids = table.filter(group_size.over(id_columns) >= min_count)
-    # only children that are in the population
     duplicated_ids = duplicated_ids.filter(pl.col(match_on).rechunk().is_in(population))
     logging.debug(
         f"Table rows / unique IDs matching population IDs: {len(table)} / {table[match_on].n_unique()} \
@@ -1024,14 +1005,14 @@ def find_images_with_min_mother_age_at_scan(
     Only possible where the mother's birth date is known. Images of mothers without a known birth date are kept
     here: their age AT THE BIRTH is checked by a criterion on MOTHER_AGE. The mother's birth date comes from an
     add_column criterion.
-    Dates are read with _parse_date, whether stored as text or as numbers: 1990-03-01 (also with a time),
+    Dates are read with parse_date, whether stored as text or as numbers: 1990-03-01 (also with a time),
     19900301 and 01MAR1990. A birth date that is present but cannot be read counts as unknown and is logged;
     if more than max_unreadable_fraction of the present birth dates cannot be read, the step stops (the
     format is then not supported, and the age check would silently do nothing)."""
     discard_stats = {"n_population_before_discard": len(population)}
     # the mother's birth date and the scan date, as dates (any of the formats above, text or number)
-    birthday = _parse_date(mother_birthday_column)
-    scan = _parse_date(scan_date_column)
+    birthday = parse_date(mother_birthday_column)
+    scan = parse_date(scan_date_column)
 
     # birth dates that are present but could not be read: log them, and stop if they are the majority
     raw = pl.col(mother_birthday_column).cast(pl.String).str.strip_chars()
@@ -1044,7 +1025,7 @@ def find_images_with_min_mother_age_at_scan(
                    f"{mother_birthday_column} that cannot be read as a date, e.g. {examples}")
         if unreadable.height > max_unreadable_fraction * n_present:
             raise ValueError(message + " - most birth dates are in an unsupported format, so the age check would do "
-                                       "nothing. Add the format to _parse_date.")
+                                       "nothing. Add the format to parse_date.")
         logging.warning(message + "; these count as an unknown birth date (only the age at birth is checked)")
 
     # had_birthday = on the scan day, had her birthday of that year already come?
