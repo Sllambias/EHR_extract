@@ -61,6 +61,7 @@ it, and each run writes `<output_dir>/log/{config,hydra,overrides}.yaml` alongsi
 | [`summary.py`](EHR_extract/summary.py) | Per-column distributions | [docs/known_limitations.md](docs/known_limitations.md) |
 | [`count_ids.py`](EHR_extract/count_ids.py) | Unique mothers and children in SP, SDS and an imaging snapshot, and their overlap | [configs/counts/count_ids.yaml](configs/counts/count_ids.yaml) |
 | [`nearest_images.py`](EHR_extract/nearest_images.py) | For children without an image in pregnancy, the mother's nearest image to that pregnancy | [configs/counts/count_ids.yaml](configs/counts/count_ids.yaml) |
+| [`missing_by_region_year.py`](EHR_extract/missing_by_region_year.py) | Children with and without an image in pregnancy, per birth region and year | [configs/counts/missing_by_region_year.yaml](configs/counts/missing_by_region_year.yaml) |
 
 The usual order:
 
