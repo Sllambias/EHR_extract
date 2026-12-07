@@ -35,11 +35,11 @@ population:
       INSTITUTION_NAME: institution_name
   # hospitals whose mothers go to the TEST set
   test_hospitals:
-    mapping_file: /home/am/Documents/EHR_extract/configs/institution_mapping.yaml
+    mapping_file: /configs/institution_mapping.yaml
     sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]  #[hospital_1, hospital_2, ..., hospital_n] 
     institutions: []  # and/or raw institution names, e.g. ["RH 4002"]
   # optional: keep the mothers of an existing test split in the test set as well (empty = only the hospitals)
   previous_test_split:
 
-holdout_frac: 0
-seed: 0
+holdout_frac: 0.15
+seed: 42

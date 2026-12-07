@@ -189,17 +189,19 @@ def extract_from_cfg(cfg, population):
 
     logging.info("\n ### Applying imaging matching criteria ### \n")
     if "imaging_table" in cfg.keys():
+        n_children_before = len(population)
         population = match_images_with_child(
             table_cfg=cfg.imaging_table,
             population=population,
         )
+        n_children_after = population[cfg.population.population_key].n_unique()
         all_discards.append(
             [
                 "match_images_with_child",
                 "N/A",
-                0,
-                len(population),
-                {"children_after": population[cfg.population.population_key].n_unique(),
+                n_children_before - n_children_after,
+                n_children_before,
+                {"children_after": n_children_after,
                  "images_after": population[cfg.population.file_path_key].n_unique()},
             ]
         )

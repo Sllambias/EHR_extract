@@ -119,6 +119,14 @@ def kfold(cfg, population):
     assert len(set(test_ids)) == len(set_of_hashes), "something funky happened here"
 
 
+def _normalise_institution(name):
+    """Institution name in a form that is easy to compare: lower case, no spaces at the ends, and every run
+    of spaces inside the name turned into one space.
+    E.g. "HERLEV HOSPITAL  FØTALMEDICIN" and "Herlev Hospital Føtalmedicin" both give "herlev hospital føtalmedicin".
+    (casefold() is a stronger lower(), which also handles letters such as the Danish Ø.)"""
+    return " ".join(("" if name is None else str(name)).casefold().split())
+
+
 def test_hospitals(cfg, population):
     """Train / test split of MOTHERS where every mother with at least one image at one of the chosen
     hospitals goes to the TEST set, with all her data (all her images, at every hospital and in every
@@ -142,33 +150,64 @@ def test_hospitals(cfg, population):
     # mother x institution pairs of the image database (2 columns, read lazily)
     img = cfg.imaging_table
     mother_col, inst_col = img.columns[key], img.columns["INSTITUTION_NAME"]
-    pairs = (pl.scan_csv(img.table, infer_schema=False)
-               .select(pl.col(mother_col).alias(key), pl.col(inst_col).alias("institution"))
-               .unique().collect(engine="streaming"))
+    images = (pl.scan_csv(img.table, infer_schema=False)
+                .select(pl.col(mother_col).alias(key), pl.col(inst_col).alias("institution")))
+    pairs, per_institution = pl.collect_all([
+        images.unique(),                                                # mother x institution pairs
+        images.group_by("institution").agg(pl.len().alias("images"),   # images and mothers per institution name
+                                           pl.col(key).n_unique().alias("mothers")),
+    ], engine="streaming")
     all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
 
-    # institution names that belong to the test hospitals
+    # institution names that belong to the test hospitals.
+    # Names are compared NORMALISED (case and extra spaces ignored), so e.g. an upper-case or double-space
+    # variant of a held-out hospital's name is still recognised. A name that is still not found is NOT a
+    # test hospital (its mothers go to train), so all such names are logged below with their image counts.
     th = cfg.test_hospitals
     sites = set(th.get("sites") or [])
-    names = set(th.get("institutions") or [])
-    if sites:
-        if not th.get("mapping_file"):
-            raise ValueError("test_hospitals: 'sites' needs 'mapping_file' (institution_mapping.yaml)")
+    raw_institutions = {_normalise_institution(n) for n in (th.get("institutions") or [])}
+    names = set()           # institution names (as written in the image database) of the test hospitals
+    site_of = {}            # normalised institution name -> site, from the mapping
+    if th.get("mapping_file"):
         with open(th.mapping_file, encoding="utf-8") as f:
             mapping = yaml.safe_load(f) or {}
-        site_of = {}
+        conflicts = []
         for name, entry in mapping.items():
-            name = "" if name is None else str(name)
             entry = entry if isinstance(entry, dict) else {}
-            site_of[name] = entry["site"] if "site" in entry else name
-            site_of.setdefault(name.strip(), site_of[name])
+            site = entry["site"] if "site" in entry else ("" if name is None else str(name))
+            norm = _normalise_institution(name)
+            if norm in site_of and site_of[norm] != site:
+                conflicts.append(f"'{name}' -> {site} (another spelling already maps to {site_of[norm]})")
+            site_of.setdefault(norm, site)
+        if conflicts:
+            raise ValueError("test_hospitals: mapping entries that differ only in case or spaces point to DIFFERENT "
+                             "sites - fix the mapping: " + "; ".join(conflicts))
+    if sites:
+        if not site_of:
+            raise ValueError("test_hospitals: 'sites' needs 'mapping_file' (institution_mapping.yaml)")
         unknown = sites - set(site_of.values())
         if unknown:
             raise ValueError(f"test_hospitals: sites {sorted(unknown)} are not in {th.mapping_file}")
-        for n in pairs.get_column("institution").unique().to_list():
-            key_n = "" if n is None else n
-            if site_of.get(key_n, site_of.get(key_n.strip())) in sites:
-                names.add(n)
+
+    unmapped = []
+    for row in per_institution.iter_rows(named=True):
+        norm = _normalise_institution(row["institution"])
+        if norm in raw_institutions or site_of.get(norm) in sites:
+            names.add(row["institution"])          # a test hospital
+        elif site_of and norm not in site_of:
+            unmapped.append(row)                   # not in the mapping: treated as NOT a test hospital
+    if unmapped:
+        unmapped.sort(key=lambda r: r["images"], reverse=True)
+        n_img = sum(r["images"] for r in unmapped)
+        logging.warning(f"test_hospitals: {len(unmapped)} institution name(s) with {n_img:,} images are NOT in "
+                        f"{th.mapping_file}; they are treated as NOT a test hospital (their mothers go to train "
+                        f"unless they also have images at a test hospital). Check that none of them belongs to a "
+                        f"held-out hospital (largest first):")
+        for r in unmapped[:50]:
+            logging.warning(f"    {str(r['institution'])!r:<60} {r['images']:>10,} images  {r['mothers']:>8,} mothers")
+        if len(unmapped) > 50:
+            logging.warning(f"    ... and {len(unmapped) - 50} more")
+        print(f"Institution names NOT in the mapping: {len(unmapped)} ({n_img:,} images) - listed in the log")
     if not names:
         raise ValueError("test_hospitals: no institution name in the image database matches the chosen hospitals")
 
@@ -195,3 +234,4 @@ def test_hospitals(cfg, population):
     train_df = pl.DataFrame({key: sorted(train_population)}, schema={key: pl.String})
     test_df = pl.DataFrame({key: sorted(test_population)}, schema={key: pl.String})
     return train_df, test_df
+    

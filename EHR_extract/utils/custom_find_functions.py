@@ -1,5 +1,6 @@
 import logging
 import polars as pl
+from omegaconf import ListConfig
 from EHR_extract.utils.utils import (
     check_duplicates,
     convert_to_date,
@@ -247,9 +248,14 @@ def match_images_with_child(
     # The birth date and GA are first turned into text (.cast(pl.String)): depending on how the population
     # was read they can arrive as numbers, and the .str functions below only work on text.
     table = table.with_columns(pl.col(birthday_key).cast(pl.String).str.to_datetime())
-    table = table.with_columns(pl.col(study_date_key).cast(pl.String).str.to_date("%Y%m%d", strict=False))
+        # Images without a study date (empty) cannot be placed in a pregnancy: remove them here, so the strict
+    # date conversion below only fails on dates in a WRONG format, not on missing ones
+    n_rows = len(table)
+    table = table.filter(pl.col(study_date_key).cast(pl.String).str.strip_chars().fill_null("") != "")
+    logging.info(f"Images without a study date removed: {n_rows - len(table)}")
+    table = table.with_columns(pl.col(study_date_key).cast(pl.String).str.to_date("%Y%m%d", strict=True))
     # GA as a whole number of days (a value that is not a number becomes empty)
-    table = table.with_columns(pl.col(ga_key).cast(pl.String).str.to_integer(strict=False))
+    table = table.with_columns(pl.col(ga_key).cast(pl.Float64, strict=False).cast(pl.Int64))
     table = table.unique()
     table = table.with_columns(
         image_during_pregnancy=pl.col(study_date_key).is_between(
@@ -387,7 +393,7 @@ def _load_event_table(src, columns):
     for c in (src["code_column"], columns[-1]):
         if c not in table.columns:
             raise ValueError(f"find_images_before_event: column '{c}' not found in {src['table']}. "
-                             f"Columns: {pl.read_csv(src['table'], n_rows=0).columns}")
+                             f"Columns found: {table.columns}")
     return table
 
 
@@ -421,7 +427,7 @@ def find_images_before_event(
     """Keep only the images taken BEFORE an event (e.g. a cervical cerclage) in the same pregnancy.
 
     For every child (pregnancy) the events are collected from `sources` (a list of dicts):
-      table, code_column, codes, operator (in | == | startswith | startswith_any, default in)
+      table, code_column, codes, operator (in | startswith_any, required)
       link: "lpr"      -> id_column (V_RECNUM), mapping_table (t_adm), mapping_id_column (K_RECNUM),
                           mapping_mother_column (V_CPR); events are matched to the mother's pregnancy
                           by date: pregnancy start - lookback_days <= event date <= birth date
@@ -430,8 +436,8 @@ def find_images_before_event(
       date_column:       column with the event date (None/omitted = the source has no date)
       date_is_placement: true  -> the date is the moment the event started (e.g. cerclage placement)
                          false -> the date is not the start (e.g. removal of the stitch, an admission date)
-      lookback_days:     (lpr only) also count events up to this many days BEFORE the pregnancy started
-                         (e.g. an abdominal cerclage placed before the pregnancy), default 0
+      lookback_days:     (lpr only, REQUIRED) also count events up to this many days BEFORE the pregnancy
+                         started (e.g. an abdominal cerclage placed before the pregnancy); 0 = none
     Per pregnancy:
       - with >= 1 dated placement event: keep only images taken before the EARLIEST placement date
         (images on the same day are removed unless keep_same_day is true)
@@ -451,9 +457,15 @@ def find_images_before_event(
     #     Each source gives rows: child, event date, and whether that date is a placement date.
     events = []
     for src in sources:
+        assert src.get("operator") in ("in", "startswith_any"), (
+            f"find_images_before_event: operator must be 'in' or 'startswith_any' in source {src.get('table')}, "
+            f"got {src.get('operator')!r}")
+        assert isinstance(src.get("codes"), (list, ListConfig)), (
+            f"find_images_before_event: codes must be a list in source {src.get('table')}, got {src.get('codes')!r}")
         src = dict(src)
         # how the codes are compared: in (default), ==, startswith or startswith_any
-        op = get_python_operator(src.get("operator", "in"))
+        op = get_python_operator(src["operator"])
+        codes = list(src["codes"])
         date_col = src.get("date_column")
         # placement = the date of this source is the START of the event (e.g. the cerclage was put in).
         # A source without a date can never give a placement date.
@@ -464,6 +476,12 @@ def find_images_before_event(
         # LPR sources (t_sksopr, t_diag): record number -> mother (via t_adm) -> her pregnancy
         # that contains the event date
         if src["link"] == "lpr":
+            assert isinstance(src.get("lookback_days"), int) and src["lookback_days"] >= 0, (
+                f"find_images_before_event: lookback_days (a whole number of days >= 0, e.g. 0) is required for "
+                f"LPR sources - missing or invalid in source {src.get('table')}: {src.get('lookback_days')!r}")
+            assert src.get("date_column"), (
+                f"find_images_before_event: date_column is required for LPR sources - missing in source "
+                f"{src.get('table')}")
             table = _load_event_table(src, cols + [src["id_column"]])
             # keep only the rows with one of the event codes
             table = table.filter(op(pl.col(src["code_column"]), codes))
@@ -476,10 +494,34 @@ def find_images_before_event(
             table = table.join(children, left_on=src["mapping_mother_column"], right_on=mother_column)
             # keep the event only if its date falls inside THIS pregnancy:
             #   pregnancy start - lookback_days <= event date <= birth date
-            # (lookback_days > 0 also catches e.g. an abdominal cerclage placed before the pregnancy)
-            lookback = pl.duration(days=int(src.get("lookback_days", 0)))
-            table = table.filter((pl.col("_date") >= pl.col("_start") - lookback) & (pl.col("_date") <= pl.col("_birth")))
+            # (lookback_days >= 0 also catches e.g. an abdominal cerclage placed before the pregnancy)
+            lookback = pl.duration(days=int(src["lookback_days"]))
+            in_pregnancy = (pl.col("_date") >= pl.col("_start") - lookback) & (pl.col("_date") <= pl.col("_birth"))
+            # An EMPTY or UNREADABLE date (e.g. a format _parse_date does not know) cannot be placed in a pregnancy.
+            # Such a row is NOT dropped (that would make the pregnancy look event-free and keep images taken
+            # after the event): it is kept as an UNDATED event for every pregnancy of that mother, so those
+            # pregnancies lose all their images unless they also have a dated placement. Logged with examples.
+            undated = pl.col("_date").is_null()
+            n_undated = table.filter(undated).select(src["mapping_mother_column"]).n_unique()
+            if n_undated:
+                examples = table.filter(undated).get_column(date_col).cast(pl.String).unique().head(5).to_list()
+                logging.warning(f"{event_name}: {n_undated} mother(s) have an event in {src['table']} whose date "
+                                f"({date_col}) is empty or unreadable, e.g. {examples}. These events count as UNDATED "
+                                f"for every pregnancy of those mothers (all their images are removed unless a "
+                                f"dated placement exists).")
+            table = table.filter(undated | in_pregnancy)
             child_col = population_key_column
+        elif src["link"] == "birth_id":
+            table = _load_event_table(src, cols + [src["birth_id_column"]])
+            table = table.filter(op(pl.col(src["code_column"]), codes))
+            mapping = _load_mapping_table(src, [src["mapping_birth_id_column"], src["mapping_child_column"]], date_col, table)
+            table = table.join(mapping, left_on=src["birth_id_column"], right_on=src["mapping_birth_id_column"])
+            # keep only the children that are in the population (nyfoedte covers the whole registry)
+            table = table.filter(pl.col(src["mapping_child_column"]).cast(pl.String)
+                                   .is_in(children[population_key_column].cast(pl.String).implode()))
+            _check_date_column(src, date_col, table)
+            table = table.with_columns((_parse_date(date_col) if date_col else pl.lit(None, pl.Date)).alias("_date"))
+            child_col = src["mapping_child_column"]
         # Birth-linked sources (mor_procedurer, mor_diagnoser): birth ID -> the child directly,
         # so no date window is needed
         elif src["link"] == "birth_id":
@@ -493,8 +535,8 @@ def find_images_before_event(
         else:
             # only 'lpr' and 'birth_id' are known
             raise ValueError(f"find_images_before_event: unknown link '{src['link']}' (use 'lpr' or 'birth_id')")
-        # log how many children this source found
-        logging.info(f"{event_name}: {table.select(child_col).n_unique()} children with an event in "
+        # log how many children in the population this source found
+        logging.info(f"{event_name}: {table.select(child_col).n_unique()} children in the population with an event in "
                      f"{src['table']} ({src['code_column']})")
         # keep: child, event date (empty if unknown) and whether that date is a placement date
         events.append(table.select(pl.col(child_col).cast(pl.String).alias("_child"), pl.col("_date"),
@@ -577,29 +619,39 @@ def find_close_births(
     return siblings_to_exclude
 
 
-def find_duplicated_ids(table, match_on, id_columns, population, population_key_column, min_count=2):
-    """IDs (match_on, e.g. the child CPR) whose group in id_columns (e.g. birth ID + mother) contains at least
-    min_count different IDs. min_count=2 (default): every multiple birth (twins, triplets, ...), same as before.
-    min_count=3: only triplets or more (twins are NOT returned)."""
+def find_duplicated_ids(table, match_on, id_columns, population, population_key_column, min_count=2,
+                        ignore_null_ids=False, count_distinct_children=False):
+    """IDs (match_on, e.g. the child CPR) whose group in id_columns (e.g. mother + birth number) is large enough.
+
+    Defaults = the original behaviour (all existing configs unchanged): a row is flagged when its id_columns
+    combination occurs in at least 2 rows. Empty values count as a value of their own (so two rows of one mother
+    with an empty birth number are flagged), and rows are counted (so a child listed twice is flagged).
+    Options:
+      min_count:               minimum group size; 3 = triplets or more (twins are not flagged)
+      ignore_null_ids:         True = rows with an empty id column are not grouped at all
+                               (an empty birth number cannot show that two children are from the same birth)
+      count_distinct_children: True = count DIFFERENT children per group instead of rows
+                               (a child listed twice is not counted twice)
+    """
     population = set(population.get_column(population_key_column))
     table_path = table
     table = load_table(table, columns=[match_on, id_columns])
     logging.debug(f"Table rows total: {len(table)} for table: {table_path}")
     # id_columns may be one column name or a list of names: make it a list
     id_columns = [id_columns] if isinstance(id_columns, str) else list(id_columns)
-    # ignore rows with an empty birth ID or mother: they cannot be grouped into a birth
-    table = table.filter(pl.all_horizontal([pl.col(c).is_not_null() for c in id_columns]))
-    # count the DIFFERENT children per birth (id_columns) and keep the births with at least min_count of them:
-    #   min_count=2 -> twins, triplets, ... (all multiple births)   min_count=3 -> triplets or more only
-    duplicated_ids = table.filter(pl.col(match_on).n_unique().over(id_columns) >= min_count)
+    # optional: ignore rows with an empty id (they cannot be grouped into a birth)
+    if ignore_null_ids:
+        table = table.filter(pl.all_horizontal([pl.col(c).is_not_null() for c in id_columns]))
+    # size of each group: number of rows (default, as before) or number of different children
+    group_size = pl.col(match_on).n_unique() if count_distinct_children else pl.len()
+    duplicated_ids = table.filter(group_size.over(id_columns) >= min_count)
     # only children that are in the population
     duplicated_ids = duplicated_ids.filter(pl.col(match_on).rechunk().is_in(population))
     logging.debug(
         f"Table rows / unique IDs matching population IDs: {len(table)} / {table[match_on].n_unique()} \
             after filtering on {match_on}"
     )
-    duplicated_ids = set(duplicated_ids[match_on])
-    return duplicated_ids
+    return set(duplicated_ids[match_on])
 
 
 def find_pregnancy_start(table, birth_date_col, GA_days_col, pregnancy_start_col):
@@ -966,24 +1018,43 @@ def find_images_with_min_mother_age_at_scan(
     min_age=18,
     mother_birthday_column="MOTHER_BIRTHDAY",
     scan_date_column="STUDY_DATE",
+    max_unreadable_fraction=0.5,
 ):
     """Remove images taken while the mother was younger than min_age (age ON THE DAY OF THE SCAN).
-    Only possible where the mother's birth date is known (nyfoedte). Images of mothers without a known
-    birth date are kept here: their age AT THE BIRTH is checked by a criterion on MOTHER_AGE."""
+    Only possible where the mother's birth date is known. Images of mothers without a known birth date are kept
+    here: their age AT THE BIRTH is checked by a criterion on MOTHER_AGE. The mother's birth date comes from an
+    add_column criterion.
+    Dates are read with _parse_date, whether stored as text or as numbers: 1990-03-01 (also with a time),
+    19900301 and 01MAR1990. A birth date that is present but cannot be read counts as unknown and is logged;
+    if more than max_unreadable_fraction of the present birth dates cannot be read, the step stops (the
+    format is then not supported, and the age check would silently do nothing)."""
     discard_stats = {"n_population_before_discard": len(population)}
-    # the mother's birth date and the scan date, as dates
-    birthday = convert_to_date(mother_birthday_column)
-    scan = convert_to_date(scan_date_column)
+    # the mother's birth date and the scan date, as dates (any of the formats above, text or number)
+    birthday = _parse_date(mother_birthday_column)
+    scan = _parse_date(scan_date_column)
+
+    # birth dates that are present but could not be read: log them, and stop if they are the majority
+    raw = pl.col(mother_birthday_column).cast(pl.String).str.strip_chars()
+    present = raw.is_not_null() & (raw != "")
+    n_present = population.filter(present).height
+    unreadable = population.filter(present & birthday.is_null())
+    if unreadable.height:
+        examples = unreadable.get_column(mother_birthday_column).cast(pl.String).unique().head(5).to_list()
+        message = (f"find_images_with_min_mother_age_at_scan: {unreadable.height} of {n_present} rows have a "
+                   f"{mother_birthday_column} that cannot be read as a date, e.g. {examples}")
+        if unreadable.height > max_unreadable_fraction * n_present:
+            raise ValueError(message + " - most birth dates are in an unsupported format, so the age check would do "
+                                       "nothing. Add the format to _parse_date.")
+        logging.warning(message + "; these count as an unknown birth date (only the age at birth is checked)")
+
     # had_birthday = on the scan day, had her birthday of that year already come?
-    #   yes if the scan is in a later month than her birthday, or in the same month on or after the day
     had_birthday = (scan.dt.month() > birthday.dt.month()) | (
         (scan.dt.month() == birthday.dt.month()) & (scan.dt.day() >= birthday.dt.day())
     )
-    age_at_scan = scan.dt.year() - birthday.dt.year() - pl.when(had_birthday).then(0).otherwise(1)  # scan year - birth year - 1 (if mother's birthday has not happened yet this year)
-    # keep the image if her birth date is unknown (her age AT THE BIRTH was checked by the MOTHER_AGE criterion)
-    # OR if she was at least min_age on the day of the scan   ( | means OR )
+    # scan year - birth year - 1 (if her birthday had not yet come that year)
+    age_at_scan = scan.dt.year() - birthday.dt.year() - pl.when(had_birthday).then(0).otherwise(1)
+    # keep the image if her birth date is unknown OR if she was at least min_age on the day of the scan
     population = population.filter(birthday.is_null() | (age_at_scan >= min_age))
-    # report in the _discards file how many image rows were removed
     discard_stats.update({"criteria": f"find_images_with_min_mother_age_at_scan (>= {min_age})", "discards": "N/A",
                           "n_discards": discard_stats["n_population_before_discard"] - len(population)})
     return population, discard_stats
@@ -1035,12 +1106,12 @@ def add_label_by_ga_at_birth(
     positive="positive",
     negative="negative"
 ):
-    """Add a label column: positive if GA at birth <= positive_max_ga_at_birth (days), else negative.
+    """Add a label column: positive if GA at birth < positive_max_ga_at_birth (days), else negative.
     Removes nothing."""
     # GA at birth as a number: <= positive_max_ga_at_birth (224 days = 32+0) -> positive, otherwise negative
     # (criterion 1 already removed children without a GA)
     population = population.with_columns(
-        pl.when(pl.col(ga_column).cast(pl.Float64, strict=False) <= positive_max_ga_at_birth)
+        pl.when(pl.col(ga_column).cast(pl.Float64, strict=False) < positive_max_ga_at_birth)
           .then(pl.lit(positive)).otherwise(pl.lit(negative)).alias(label_column))
     # nothing is removed, so n_discards = 0
     return population, {"n_population_before_discard": len(population), "criteria": "add_label_by_ga_at_birth",
