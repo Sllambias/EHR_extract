@@ -1,31 +1,7 @@
 # @package _global_
-# =====================================================================================
-# TEMPLATE - population with images, labels and an optional (hospital-based) train/test split
-#
-# Shows how to use the criteria and image steps added for image-based cohorts:
-#   criteria:     action add_column (a column filled from one table, otherwise another)
-#                 a criterion on a population / added column, with "missing" values excluded
-#                 find_duplicated_ids with min_count / ignore_null_ids / count_distinct_children
-#   image steps:  find_images_within_time_windows   GA at scan window and scan-to-birth window
-#                 find_images_before_event           keep only images taken before an event (e.g. a procedure)
-#                 find_images_with_predicted_classes keep only images of a predicted class
-#                 find_images_with_min_mother_age_at_scan
-#                 find_images_in_scan_years
-#                 keep_one_row_per_image             one row per image when several children share it (twins)
-#                 add_label_by_ga_at_birth           positive / negative label column
-#
-# How to use
-#   1. Copy this file to configs/populations/<...>/<your_name>.yaml and replace every <...> placeholder.
-#      Remove the blocks you do not need; the image steps run in the order they are listed.
-#   2. Run:   python EHR_extract/extract.py --config-name <your_name>
-#   3. Output: <population_save_path>_train_and_test.csv (one row per child-image), _train.csv / _test.csv
-#      when holdout_csv is set, and <discards_save_path> with what every criterion / image step removed
-#      (image steps also record children_after and images_after).
-#
-# Conventions in this template
-#   - GA is in DAYS (7 days = 1 week; e.g. 112 = 16+0, 224 = 32+0).
-#   - Every table referenced must contain the named columns; register names, codes and paths are placeholders.
-# =====================================================================================
+# Template: a population with images, labels and a hospital-based split. Copy it and replace every <...>.
+#   python EHR_extract/extract.py --config-name <your_name>
+# GA is in days. The functions are described in docs/reference.md.
 defaults:
   - /default
   - _self_
@@ -35,22 +11,18 @@ paths:
   output_dir: <output folder>/${hydra:job.config_name}
   population_save_path: <output folder>/${hydra:job.config_name}_population
   discards_save_path: <output folder>/${hydra:job.config_name}_discards
-  # test split (one column = split_key). E.g. the test_split_*.csv written by split.py with custom_split_fn
-  # test_hospitals (see split_test_hospitals_template.yaml). Empty = no train/test files.
-  holdout_csv: # empty if using split assignment for multiple test sets
+  holdout_csv:  # or a test_split_*.csv from split_test_hospitals
   split_assignment_csv: <split folder>/split_hospital_and_random_test_sets/split_assignment_<date>.csv
   imaging_table: <path to the image database CSV>
-  img_sequence_predictions: <path to the image class predictions CSV>      # only for find_images_with_predicted_classes
+  img_sequence_predictions: <path to the image class predictions CSV>
 
 strict: True
 
 population:
-  population_key: CPR_BARN            # one row per child
-  split_key: CPR_MOR                  # train/test is split on the mother: all her data is on one side
+  population_key: CPR_BARN
+  split_key: CPR_MOR
   file_path_key: FILE_PATH
   deduplication_key: CPR_BARN
-  # Every table must give the SAME population columns (the population is built strictly).
-  # A column that only some tables have is added later with action: add_column (see below).
   tables:
     - table: ${paths.input_dir}/<birth_register_1>.csv
       columns:
@@ -66,9 +38,6 @@ population:
         BIRTHDAY: <birth date column>
 
 conditional_criteria:
-  # --------------------------------------------------------------------------------------
-  # Remove placeholder IDs (if the registers use a text such as "INVALID" instead of an ID)
-  # --------------------------------------------------------------------------------------
   - action: exclude
     conditions:
       - standard:
@@ -78,9 +47,6 @@ conditional_criteria:
         operator: "in"
         value: ["<placeholder id>"]
 
-  # --------------------------------------------------------------------------------------
-  # GA available at birth (a population column: an empty value can be excluded directly)
-  # --------------------------------------------------------------------------------------
   - action: exclude
     conditions:
       - standard:
@@ -90,11 +56,7 @@ conditional_criteria:
         operator: "missing"
         value:
 
-  # --------------------------------------------------------------------------------------
-  # add_column: a column taken from the first table that has it, otherwise from the next one.
-  # The second condition shows a table joined from two tables (e.g. a register without the value,
-  # linked through the mother's ID to a table that has it).
-  # --------------------------------------------------------------------------------------
+  # From birth_register_2, else from the person register through the mother's ID.
   - action: add_column
     name: MOTHER_BIRTHDAY
     conditions:
@@ -123,11 +85,6 @@ conditional_criteria:
         match_on: <child id column>
         retrieve: <mother's age at birth column>
 
-  # --------------------------------------------------------------------------------------
-  # Criterion on an added column: keep only mothers >= 18 at the birth.
-  # action: include + ">=": an empty or non-numeric age does not match, so it is excluded too.
-  # Must come AFTER the add_column that creates the column.
-  # --------------------------------------------------------------------------------------
   - action: include
     conditions:
       - standard:
@@ -137,11 +94,7 @@ conditional_criteria:
         operator: ">="
         value: 18
 
-  # --------------------------------------------------------------------------------------
-  # find_duplicated_ids: children in a group (e.g. birth number + mother) of at least min_count.
-  # Defaults (min_count 2, rows counted, empty ids grouped together) = the original behaviour.
-  # Example: exclude triplets or more, keep singletons and twins.
-  # --------------------------------------------------------------------------------------
+  # Triplets or more.
   - action: exclude
     conditions:
       - custom:
@@ -149,80 +102,84 @@ conditional_criteria:
         args:
           table: ${paths.input_dir}/<birth_register_2>.csv
           match_on: <child id column>
-          id_columns:
-          - <birth id column>
-          - <mother id column>
-          min_count: 3                    # 2 = all multiple births, 3 = triplets or more
-          ignore_null_ids: true           # rows with an empty id are not grouped
-          count_distinct_children: true   # a child listed twice counts once
+          id_columns: [<birth id column>, <mother id column>]
+          min_count: 3
+          ignore_null_ids: true
+          count_distinct_children: true
 
-  # --------------------------------------------------------------------------------------
-  # Optional: upper GA-at-birth limit (days), e.g. only births before 42+0
-  # --------------------------------------------------------------------------------------
-  # - action: exclude
-  #   conditions:
-  #     - standard:
-  #       table: population
-  #       match_on: CPR_BARN
-  #       column: GA
-  #       operator: ">"
-  #       value: 293
+  # True when born before 32+0.
+  - action: add_column
+    name: label
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: GA
+        operator: "<"
+        value: 224
 
-# images: every child is paired with the mother's images taken during the pregnancy (birth date - GA ... birth date)
+time_conditionals:
+  pregnancy:
+    min_date: {date_col: BIRTHDAY, subtract_days_col: GA, offset_days: 0}
+    max_date: {date_col: BIRTHDAY}
+
 imaging_table:
   table: ${paths.imaging_table}
   columns:
-    CPR_MOR: <mother id column in the image database>     # must be the SAME ID as CPR_MOR in the registers
+    CPR_MOR: <mother id column in the image database>
     FILE_PATH: <file path column>
     STUDY_DATE: <study date column (yyyymmdd)>
-    INSTITUTION_NAME: <institution column>
 
 imaging_matching_criteria:
-  # a. GA at scan and time from scan to birth. Bounds are STRICT (exclusive):
-  #    min < GA at scan < max  ->  111 / 224 keeps 112-223 days = 16+0 to 31+6 weeks
-  #    min < days scan-to-birth < max  ->  0 / 210 keeps scans 1-209 days before birth
   - function: find_images_within_time_windows
     args:
       scan_date_column: STUDY_DATE
       image_path_column: ${population.file_path_key}
-      population_delivery_date_column: BIRTHDAY
-      population_ga_in_days_at_delivery_column: GA
       min_diff_days_scan_to_delivery: 0
       max_diff_days_scan_to_delivery: 210
       min_ga_in_days_at_scan: 111
       max_ga_in_days_at_scan: 224
 
-  # b. Keep only images taken BEFORE an event in the same pregnancy (e.g. a procedure).
-  #    Per pregnancy: dated placement found -> images before the earliest placement date;
-  #    event without a usable placement date -> all images removed; no event -> all images kept.
-  #    Every source needs: table, code_column, codes (a list), operator (in | startswith_any), link.
   - function: find_images_before_event
     args:
-      event_name: <event>
-      keep_same_day: false                 # true = also keep images taken on the day of the event
+      keep_same_day: false
       sources:
-        # link: lpr - hospital records linked to the MOTHER; the date places the event in a pregnancy.
-        # date_column and lookback_days are REQUIRED (lookback_days: 0 = only within the pregnancy).
-        - {table: "${paths.input_dir}/<hospital_procedures>.csv", code_column: <code column>,
-           codes: [<code 1>, <code 2>], operator: in, link: lpr, id_column: <record id column>,
-           date_column: <procedure date column>, date_is_placement: true, lookback_days: 0,
-           mapping_table: "${paths.input_dir}/<admissions>.csv", mapping_id_column: <record id column>,
-           mapping_mother_column: <person id column>}
-        # date_is_placement: false = the date is NOT the start of the event (e.g. a removal or an admission date):
-        # it proves the event, but all images of that pregnancy are removed unless a placement date exists
-        - {table: "${paths.input_dir}/<hospital_procedures>.csv", code_column: <code column>,
-           codes: [<removal code>], operator: in, link: lpr, id_column: <record id column>,
-           date_column: <procedure date column>, date_is_placement: false, lookback_days: 0,
-           mapping_table: "${paths.input_dir}/<admissions>.csv", mapping_id_column: <record id column>,
-           mapping_mother_column: <person id column>}
-        # link: birth_id - records linked to the BIRTH; date_column: null if the table has no date
-        - {table: "${paths.input_dir}/<birth_linked_procedures>.csv", code_column: <code column>,
-           codes: [<code 1>], operator: in, link: birth_id, birth_id_column: <birth id column>,
-           date_column: null, date_is_placement: true,
-           mapping_table: "${paths.input_dir}/<birth_register_2>.csv", mapping_birth_id_column: <birth id column>,
-           mapping_child_column: <child id column>}
+        - table:
+            table1: ${paths.input_dir}/<hospital_procedures>.csv
+            table2: ${paths.input_dir}/<admissions>.csv
+            left_on: <record id column>
+            right_on: <record id column>
+          match_on: <person id column>
+          population_column: CPR_MOR
+          time_window: ${time_conditionals.pregnancy}
+          code_column: <code column>
+          operator: in
+          codes: [<code 1>, <code 2>]
+          date_column: <procedure date column>
+        - table:
+            table1: ${paths.input_dir}/<hospital_procedures>.csv
+            table2: ${paths.input_dir}/<admissions>.csv
+            left_on: <record id column>
+            right_on: <record id column>
+          match_on: <person id column>
+          population_column: CPR_MOR
+          time_window: ${time_conditionals.pregnancy}
+          code_column: <code column>
+          operator: in
+          codes: [<removal code>]
+          date_column: <admission date column>
+          date_is_placement: false
+        - table:
+            table1: ${paths.input_dir}/<birth_linked_procedures>.csv
+            table2: ${paths.input_dir}/<birth_register_2>.csv
+            left_on: <birth id column>
+            right_on: <birth id column>
+          match_on: <child id column>
+          population_column: CPR_BARN
+          code_column: <code column>
+          operator: in
+          codes: [<code 1>]
 
-  # c. Keep only images of a predicted class
   - function: find_images_with_predicted_classes
     args:
       table: ${paths.img_sequence_predictions}
@@ -231,31 +188,15 @@ imaging_matching_criteria:
       class_column: <class column in the predictions file>
       population_image_path_column: ${population.file_path_key}
 
-  # d. Mother at least min_age ON THE DAY OF THE SCAN (needs the MOTHER_BIRTHDAY column added above).
-  #    Accepted date formats: yyyy-mm-dd (also with a time), yyyymmdd, ddMONyyyy. Unknown birth date -> kept
-  #    (the age at birth was checked by the criterion above).
   - function: find_images_with_min_mother_age_at_scan
     args:
       min_age: 18
-      mother_birthday_column: MOTHER_BIRTHDAY
-      scan_date_column: STUDY_DATE
 
-  # e. Only scans from year_from to year_to (both included). null = no limit
   - function: find_images_in_scan_years
     args:
       year_from: null
       year_to: null
-      scan_date_column: STUDY_DATE
 
-  # f. One row per image (children of the same pregnancy share the mother's images)
   - function: keep_one_row_per_image
     args:
       image_path_column: ${population.file_path_key}
-
-  # g. Label column: positive if GA at birth <= positive_max_ga_at_birth (days), otherwise negative.
-  #    Removes nothing; keep it last.
-  - function: add_label_by_ga_at_birth
-    args:
-      positive_max_ga_at_birth: 224
-      ga_column: GA
-      label_column: label

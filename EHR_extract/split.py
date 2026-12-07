@@ -127,9 +127,7 @@ def main(cfg: DictConfig) -> None:
                 "If this is intended manually delete the old split or change the output_dir."
             )
         else:
-            os.makedirs(cfg.paths.output_dir, exist_ok=True)
             splits.write_csv(assignment_path, separator=",")
-            print(f"Written: {assignment_path}")
         return
     train_df, test_df = splits
 

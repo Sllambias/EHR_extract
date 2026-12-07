@@ -1,19 +1,10 @@
 # @package _global_
-# =====================================================================================
-# Four test sets of MOTHERS in one split (all data of a mother is always in exactly one group):
-#   test set 1: mothers with >= 1 image at a held-out hospital taken in or after recent_from_year
-#   test set 2: mothers with >= 1 image at a held-out hospital, any year (includes test set 1)
-#   test set 3: random 15% of the mothers not in test set 2
-#   test set 4: another random 15% of those same mothers (same size as test set 3, no overlap)
-#   train:      all other mothers
-#
-# Run:    python EHR_extract/split.py --config-name split_hospital_and_random_test_sets
-# Output: <output_dir>/split_assignment_<date>.csv - one row per mother with
-#           split:      train | test_hospitals_recent | test_hospitals_older | test_random_1 | test_random_2
-#           test_set_1 ... test_set_4: true / false
-# Use:    in the population config set   paths.split_assignment_csv: <that file>
-#         -> the cohort CSV gets the same columns ("split", test_set_1 ... test_set_4) on every row.
-# =====================================================================================
+# One row per mother with her split and test_set_1 ... test_set_4:
+#   test_set_1: an image at a test hospital from recent_from_year on
+#   test_set_2: an image at a test hospital, any year
+#   test_set_3, test_set_4: random_test_sets of the remaining mothers, no overlap
+#   python EHR_extract/split.py --config-name split_hospital_and_random_test_sets
+# Use the written split_assignment_<date>.csv as paths.split_assignment_csv in a population config.
 defaults:
   - /default
   - _self_
@@ -27,7 +18,7 @@ custom_split_fn: hospital_and_random_test_sets
 
 population:
   population_key: CPR_MOR
-  # mothers from the registers (the mothers of imaging_table are added by the function)
+  # The mothers of imaging_table are added to these.
   tables:
     - table: ${paths.input_dir_SDS}/mfr.csv
       columns:
@@ -35,21 +26,18 @@ population:
     - table: ${paths.input_dir_SDS}/nyfoedte.csv
       columns:
         CPR_MOR: CPRnummer_Mor
-  # image database: mother ID, institution and date of every image
   imaging_table:
     table: ${paths.imaging_table}
     columns:
-      CPR_MOR: file_hash                    # the column with the MOTHER's ID (the same one as in the cohort config)
+      CPR_MOR: file_hash
       INSTITUTION_NAME: institution_name
       STUDY_DATE: study_date
-  # held-out hospitals
   test_hospitals:
-    mapping_file: /mnt/users/am/EHR_extract/configs/institution_mapping.yaml
+    mapping_file: ${oc.env:EHR_EXTRACT_CONFIGS}/institution_mapping.yaml
     sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]
-    institutions: []
-  recent_from_year: 2016                    # test set 1: scans at a held-out hospital from this year on
-  random_test_sets: [0.15, 0.15]            # test sets 3 and 4: each 15% of the mothers not in test set 2
-  random_seed: 41290                        # same seed + same data = same split
+  recent_from_year: 2016
+  random_test_sets: [0.15, 0.15]  # fractions of the mothers not in test_set_2
+  random_seed: 41290
 
-holdout_frac: 0                             # not used by this split function
-seed: 0                                     # not used: the random draws use random_seed above
+holdout_frac: 0  # not used
+seed: 0  # not used

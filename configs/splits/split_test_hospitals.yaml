@@ -1,11 +1,7 @@
 # @package _global_
-# =====================================================================================
-# Train / test split of MOTHERS: every mother with at least one image at the chosen hospitals goes to the
-# TEST set (with all her data, at every hospital), optionally together with an existing test split.
-# All other mothers go to TRAIN.
-# Run:   python EHR_extract/split.py --config-name split_test_hospitals
-# Use:   put the written test_split_*.csv in holdout_csv of a cohort config (split_key: CPR_MOR)
-# =====================================================================================
+# Mothers with an image at one of the test hospitals go to test with all their data, all other mothers to train.
+#   python EHR_extract/split.py --config-name split_test_hospitals
+# Use the written test_split_*.csv as holdout_csv in a population config with split_key: CPR_MOR.
 defaults:
   - /default
   - _self_
@@ -19,7 +15,7 @@ custom_split_fn: test_hospitals
 
 population:
   population_key: CPR_MOR
-  # mothers from the registers (the mothers of imaging_table are added by the function)
+  # The mothers of imaging_table are added to these.
   tables:
     - table: ${paths.input_dir_SDS}/mfr.csv
       columns:
@@ -27,18 +23,15 @@ population:
     - table: ${paths.input_dir_SDS}/nyfoedte.csv
       columns:
         CPR_MOR: CPRnummer_Mor
-  # image database: mother ID and institution of every image
   imaging_table:
     table: ${paths.imaging_table}
     columns:
       CPR_MOR: file_hash
       INSTITUTION_NAME: institution_name
-  # hospitals whose mothers go to the TEST set
   test_hospitals:
-    mapping_file: /configs/institution_mapping.yaml
-    sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]  #[hospital_1, hospital_2, ..., hospital_n] 
-    institutions: []  # and/or raw institution names, e.g. ["RH 4002"]
-  # optional: keep the mothers of an existing test split in the test set as well (empty = only the hospitals)
+    mapping_file: ${oc.env:EHR_EXTRACT_CONFIGS}/institution_mapping.yaml
+    sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]
+  # Optional: an earlier test split whose mothers stay in test.
   previous_test_split:
 
 holdout_frac: 0.15
