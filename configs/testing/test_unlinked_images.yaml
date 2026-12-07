@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - /default@
+  - /counts/unlinked_images@
+  - _self_
+
+paths:
+  input_dir_SDS: /Users/zcr545/Desktop/Projects/repos/ehr2meds/data/raw/fetal_data/SDS_AND_SP_from_population
+  input_dir_SP: /Users/zcr545/Desktop/Projects/repos/ehr2meds/data/raw/fetal_data/SDS_AND_SP_from_population
+  imaging_table: /Users/zcr545/Desktop/Projects/repos/EHR_extract/test_data/tables/all_images_X.csv
+  output_dir: /Users/zcr545/Desktop/Projects/repos/EHR_extract/outputs/${hydra:job.config_name}
+
+imaging_table:
+  columns:
+    CPR_MOR: phair_hash

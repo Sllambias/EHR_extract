@@ -3,11 +3,11 @@ import logging
 import polars as pl
 from dotenv import load_dotenv
 from EHR_extract.utils.custom_find_functions import match_images_with_child
+from EHR_extract.utils.image_coverage import load_ids
 from EHR_extract.utils.paths import get_config_path
 from EHR_extract.utils.utils import (
     RecursiveSearchpathPlugin,
     deduplicate_on_key,
-    load_table,
     merge_composed_population_tables,
     merge_population_tables,
 )
@@ -16,20 +16,6 @@ from omegaconf import DictConfig
 
 load_dotenv()
 Plugins.instance().register(RecursiveSearchpathPlugin)
-
-
-def load_ids(table_cfgs, keys, invalid_ids, strict=True):
-    """The `keys` columns of the tables, stacked as strings, with invalid IDs set to null."""
-    tables = []
-    for table_cfg in table_cfgs:
-        columns = [table_cfg.columns[key] for key in keys]
-        table = load_table(table_cfg.table, strict=strict, columns=columns).select(columns)
-        table = table.rename({table_cfg.columns[key]: key for key in keys})
-        tables.append(table.cast(pl.String))
-    ids = pl.concat(tables)
-    for key in keys:
-        ids = ids.with_columns(pl.when(pl.col(key).is_in(invalid_ids)).then(None).otherwise(pl.col(key)).alias(key))
-    return ids
 
 
 def count_row(source, ids):
