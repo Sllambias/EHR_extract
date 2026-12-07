@@ -60,6 +60,7 @@ it, and each run writes `<output_dir>/log/{config,hydra,overrides}.yaml` alongsi
 | [`get_imgs_from_db.py`](EHR_extract/get_imgs_from_db.py) | Snapshot the ultrasound SQLite DB to `all_images_<date>.csv` | below |
 | [`summary.py`](EHR_extract/summary.py) | Per-column distributions | [docs/known_limitations.md](docs/known_limitations.md) |
 | [`count_ids.py`](EHR_extract/count_ids.py) | Unique mothers and children in SP, SDS and an imaging snapshot, and their overlap | [configs/counts/count_ids.yaml](configs/counts/count_ids.yaml) |
+| [`nearest_images.py`](EHR_extract/nearest_images.py) | For children without an image in pregnancy, the mother's nearest image to that pregnancy | [configs/counts/count_ids.yaml](configs/counts/count_ids.yaml) |
 
 The usual order:
 

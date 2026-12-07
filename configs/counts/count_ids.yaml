@@ -9,6 +9,7 @@ paths:
   imaging_table: /projects/users/data/UCPH/DeepFetal/ultrasound/tables/database_snapshots/all_images_2026-11-11.csv
   output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/counts/${hydra:job.config_name}
   counts_save_path: ${paths.output_dir}/${hydra:job.config_name}_counts.csv
+  nearest_images_save_path: ${paths.output_dir}/${hydra:job.config_name}_nearest_images.csv
 
 strict: True
 # Not counted as a mother or child
@@ -35,6 +36,10 @@ imaging_table:
   columns:
     CPR_MOR: file_hash
     STUDY_DATE: study_date
+    FILE_PATH: file_path
+
+# nearest_images.py: day bins of the nearest image, negative before the pregnancy, positive after birth
+nearest_days_breaks: [-365, -90, -30, -7, -1, 0, 1, 7, 30, 90, 365]
 
 # Loaded as in preterm_img_v7, to match images to children
 population:
