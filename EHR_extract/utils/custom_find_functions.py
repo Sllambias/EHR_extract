@@ -825,3 +825,74 @@ def find_pregnancies_with_required_views(
     )
     return population, discard_stats
 
+
+def _parse_date(col: pl.Expr) -> pl.Expr:
+    """Parse dates written as 2015-03-04 (or with a time) or as 04MAR2015."""
+    s = col.cast(pl.String).str.strip_chars()
+    return pl.coalesce(
+        s.str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False),
+        s.str.to_date("%d%b%Y", strict=False),
+    )
+
+
+def find_mother_lpr2_events(
+    event_table,
+    event_code_column,
+    admission_table,
+    codes,
+    population,
+    population_key_column,
+    mother_key_column="CPR_MOR",
+    birth_date_column="BIRTHDAY",
+    event_date_column="D_INDDTO",
+    event_recnum_column="V_RECNUM",
+    admission_recnum_column="K_RECNUM",
+    admission_person_column="V_CPR",
+    type_column=None,
+    types=None,
+    min_days=-7,
+    max_days=42,
+):
+    """Children whose MOTHER has an LPR2 record with one of the codes, dated min_days..max_days around birth.
+
+    event_table: t_diag (diagnoses) or t_sksube (procedures), joined to admission_table (t_adm) on the record number.
+    The event date is taken from whichever table holds event_date_column (D_INDDTO in t_adm, D_ODTO in t_sksube).
+    Codes match as prefixes, with and without a leading D (DO73 also finds O73...).
+    Returns the set of child IDs (population_key_column).
+    """
+    codes = [str(c) for c in codes]
+    prefixes = list(dict.fromkeys(codes + [c[1:] for c in codes if len(c) > 2 and c[0] == "D" and c[1].isalpha()]))
+    ev_cols = [event_recnum_column, event_code_column] + ([type_column] if type_column else [])
+    adm_cols = [admission_recnum_column, admission_person_column]
+    ev_header = set(pl.read_csv(event_table, n_rows=0, infer_schema=False).columns)
+    if event_date_column in ev_header:
+        ev_cols.append(event_date_column)
+    else:
+        adm_cols.append(event_date_column)
+
+    ev = pl.scan_csv(event_table, infer_schema=False).select(ev_cols)
+    code = pl.col(event_code_column).str.strip_chars().str.to_uppercase()
+    ev = ev.filter(pl.any_horizontal([code.str.starts_with(p) for p in prefixes]))
+    if type_column and types:
+        ev = ev.filter(pl.col(type_column).str.strip_chars().is_in([str(t) for t in types]))
+
+    mothers = (
+        population.select(
+            pl.col(population_key_column),
+            pl.col(mother_key_column).alias("_mother"),
+            _parse_date(pl.col(birth_date_column)).alias("_birth"),
+        )
+        .drop_nulls(["_mother", "_birth"])
+    )
+    adm = pl.scan_csv(admission_table, infer_schema=False).select(adm_cols)
+    hits = (
+        ev.join(adm, left_on=event_recnum_column, right_on=admission_recnum_column, how="inner")
+        .collect()
+        .join(mothers, left_on=admission_person_column, right_on="_mother", how="inner")
+        .with_columns(((_parse_date(pl.col(event_date_column)) - pl.col("_birth")).dt.total_days()).alias("_days"))
+        .filter(pl.col("_days").is_between(min_days, max_days))
+    )
+    matched = set(hits.get_column(population_key_column).unique().to_list())
+    logging.info(f"find_mother_lpr2_events: {len(matched)} children matched for codes {codes}")
+    return matched
+
