@@ -37,7 +37,8 @@ paths:
   discards_save_path: <output folder>/${hydra:job.config_name}_discards
   # test split (one column = split_key). E.g. the test_split_*.csv written by split.py with custom_split_fn
   # test_hospitals (see split_test_hospitals_template.yaml). Empty = no train/test files.
-  holdout_csv:
+  holdout_csv: # empty if using split assignment for multiple test sets
+  split_assignment_csv: <split folder>/split_hospital_and_random_test_sets/split_assignment_<date>.csv
   imaging_table: <path to the image database CSV>
   img_sequence_predictions: <path to the image class predictions CSV>      # only for find_images_with_predicted_classes
 

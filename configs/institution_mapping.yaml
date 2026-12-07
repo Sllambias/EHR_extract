@@ -30,6 +30,10 @@
   region: region_hovedstaden
   site: rigshospitalet
   department: fetal_medicine_ultrasound
+"Rigshospitalet afd.4002":
+  region: region_hovedstaden
+  site: rigshospitalet
+  department: fetal_medicine_ultrasound
 "Rigshospitalet afd. 4002 st.12":
   region: region_hovedstaden
   site: rigshospitalet
@@ -225,6 +229,14 @@
   site: hvidovre_hospital
   department: null
 "Hvidovre Hospital afsnit 449":
+  region: region_hovedstaden
+  site: hvidovre_hospital
+  department: fetal_medicine_ultrasound
+"Hvidovre Hospital Afd.449":
+  region: region_hovedstaden
+  site: hvidovre_hospital
+  department: fetal_medicine_ultrasound
+"Hvidovre Hospital Afd.  449":
   region: region_hovedstaden
   site: hvidovre_hospital
   department: fetal_medicine_ultrasound
@@ -1130,6 +1142,10 @@
   region: null
   site: null
   department: null
+"Philips Healthcare":
+  region: null
+  site: null
+  department: null
 "Ge Healthcare":
   region: null
   site: null
@@ -1167,6 +1183,10 @@
   site: null
   department: null
 "B-K Medical":
+  region: null
+  site: null
+  department: null
+"SAMSUNG":
   region: null
   site: null
   department: null

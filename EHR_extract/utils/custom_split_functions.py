@@ -6,6 +6,7 @@ import yaml
 from datetime import datetime
 from EHR_extract.extract import handle_standard_condition
 from EHR_extract.utils.custom_find_functions import (
+    _parse_date,
     find_images_with_predicted_classes,
     find_images_within_time_windows,
     match_images_with_child,
@@ -127,43 +128,15 @@ def _normalise_institution(name):
     return " ".join(("" if name is None else str(name)).casefold().split())
 
 
-def test_hospitals(cfg, population):
-    """Train / test split of MOTHERS where every mother with at least one image at one of the chosen
-    hospitals goes to the TEST set, with all her data (all her images, at every hospital and in every
-    pregnancy, because the cohorts are split on the mother). Optionally united with an existing test split.
-
-    cfg (the split config's population block):
-      population_key:      CPR_MOR
-      tables:              tables listing the mothers (mfr, nyfoedte); the mothers of imaging_table are added
-      imaging_table:       table + columns {CPR_MOR: <mother column>, INSTITUTION_NAME: <institution column>}
-      test_hospitals:
-        mapping_file:      institution_mapping.yaml (needed for `sites`)
-        sites:             site names from the mapping (all raw spellings of that hospital)
-        institutions:      raw institution names
-      previous_test_split: (optional) an existing test split CSV whose mothers stay in the test set
-    Returns two tables with one column, population_key: the train mothers and the test mothers.
-    """
-    key = cfg.population_key
-    population = merge_population_tables(cfg.tables, population=population, strict=False)
-    all_mothers = set(population.get_column(key).drop_nulls().to_list())
-
-    # mother x institution pairs of the image database (2 columns, read lazily)
-    img = cfg.imaging_table
-    mother_col, inst_col = img.columns[key], img.columns["INSTITUTION_NAME"]
-    images = (pl.scan_csv(img.table, infer_schema=False)
-                .select(pl.col(mother_col).alias(key), pl.col(inst_col).alias("institution")))
-    pairs, per_institution = pl.collect_all([
-        images.unique(),                                                # mother x institution pairs
-        images.group_by("institution").agg(pl.len().alias("images"),   # images and mothers per institution name
-                                           pl.col(key).n_unique().alias("mothers")),
-    ], engine="streaming")
-    all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
-
+def _test_hospital_institutions(th, per_institution):
+    """Institution names (as written in the image database) that belong to the test hospitals.
+    th: the config's test_hospitals block (mapping_file, sites, institutions).
+    per_institution: one row per institution name in the image database, with its images and mothers.
+    Used by test_hospitals and hospital_and_random_test_sets."""
     # institution names that belong to the test hospitals.
     # Names are compared NORMALISED (case and extra spaces ignored), so e.g. an upper-case or double-space
     # variant of a held-out hospital's name is still recognised. A name that is still not found is NOT a
     # test hospital (its mothers go to train), so all such names are logged below with their image counts.
-    th = cfg.test_hospitals
     sites = set(th.get("sites") or [])
     raw_institutions = {_normalise_institution(n) for n in (th.get("institutions") or [])}
     names = set()           # institution names (as written in the image database) of the test hospitals
@@ -208,6 +181,42 @@ def test_hospitals(cfg, population):
         if len(unmapped) > 50:
             logging.warning(f"    ... and {len(unmapped) - 50} more")
         print(f"Institution names NOT in the mapping: {len(unmapped)} ({n_img:,} images) - listed in the log")
+    return names
+
+
+def test_hospitals(cfg, population):
+    """Train / test split of MOTHERS where every mother with at least one image at one of the chosen
+    hospitals goes to the TEST set, with all her data (all her images, at every hospital and in every
+    pregnancy, because the cohorts are split on the mother). Optionally united with an existing test split.
+
+    cfg (the split config's population block):
+      population_key:      CPR_MOR
+      tables:              tables listing the mothers (mfr, nyfoedte); the mothers of imaging_table are added
+      imaging_table:       table + columns {CPR_MOR: <mother column>, INSTITUTION_NAME: <institution column>}
+      test_hospitals:
+        mapping_file:      institution_mapping.yaml (needed for `sites`)
+        sites:             site names from the mapping (all raw spellings of that hospital)
+        institutions:      raw institution names
+      previous_test_split: (optional) an existing test split CSV whose mothers stay in the test set
+    Returns two tables with one column, population_key: the train mothers and the test mothers.
+    """
+    key = cfg.population_key
+    population = merge_population_tables(cfg.tables, population=population, strict=False)
+    all_mothers = set(population.get_column(key).drop_nulls().to_list())
+
+    # mother x institution pairs of the image database (2 columns, read lazily)
+    img = cfg.imaging_table
+    mother_col, inst_col = img.columns[key], img.columns["INSTITUTION_NAME"]
+    images = (pl.scan_csv(img.table, infer_schema=False)
+                .select(pl.col(mother_col).alias(key), pl.col(inst_col).alias("institution")))
+    pairs, per_institution = pl.collect_all([
+        images.unique(),                                                # mother x institution pairs
+        images.group_by("institution").agg(pl.len().alias("images"),   # images and mothers per institution name
+                                           pl.col(key).n_unique().alias("mothers")),
+    ], engine="streaming")
+    all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
+
+    names = _test_hospital_institutions(cfg.test_hospitals, per_institution)
     if not names:
         raise ValueError("test_hospitals: no institution name in the image database matches the chosen hospitals")
 
@@ -235,3 +244,85 @@ def test_hospitals(cfg, population):
     test_df = pl.DataFrame({key: sorted(test_population)}, schema={key: pl.String})
     return train_df, test_df
     
+
+def hospital_and_random_test_sets(cfg, population):
+    """Several test sets of MOTHERS in one split (all data of a mother is always in exactly one group):
+
+      test set 1: mothers with >= 1 image at a test hospital taken in or after recent_from_year
+      test set 2: mothers with >= 1 image at a test hospital, any year (includes test set 1)
+      test set 3, 4, ...: random test sets of the mothers NOT in a hospital test set. Every fraction in
+                  random_test_sets is a fraction of that SAME remainder (e.g. [0.15, 0.15] gives two sets of
+                  equal size, each 15% of the remaining mothers); the sets do not overlap.
+      train:      all other mothers
+
+    cfg (the split config's population block): as for test_hospitals (population_key, tables, imaging_table,
+    test_hospitals), plus
+      imaging_table.columns.STUDY_DATE: the image date column (for recent_from_year)
+      recent_from_year: first scan year of test set 1 (e.g. 2016)
+      random_test_sets: fractions of the random test sets, e.g. [0.15, 0.15] (together at most 1)
+      random_seed:      seed of the random draw (same seed + same data = same split)
+    Returns ONE table with one row per mother:
+      population_key, split (train | test_hospitals_recent | test_hospitals_older | test_random_1 | ...),
+      test_set_1, test_set_2, ... (True / False: whether the mother belongs to that test set)
+    """
+    key = cfg.population_key
+    fractions = [float(f) for f in cfg.random_test_sets]
+    assert all(f > 0 for f in fractions) and sum(fractions) <= 1, (
+        f"hospital_and_random_test_sets: random_test_sets must be fractions > 0 that add up to at most 1, got {fractions}")
+    population = merge_population_tables(cfg.tables, population=population, strict=False)
+    all_mothers = set(population.get_column(key).drop_nulls().to_list())
+
+    # mother, institution and scan year of every image in the image database (3 columns, read lazily)
+    img = cfg.imaging_table
+    images = (pl.scan_csv(img.table, infer_schema=False)
+                .select(pl.col(img.columns[key]).alias(key), pl.col(img.columns["INSTITUTION_NAME"]).alias("institution"),
+                        _parse_date(img.columns["STUDY_DATE"]).dt.year().alias("year")))
+    pairs, per_institution = pl.collect_all([
+        images.unique(),                                                # mother x institution x year
+        images.group_by("institution").agg(pl.len().alias("images"),   # images and mothers per institution name
+                                           pl.col(key).n_unique().alias("mothers")),
+    ], engine="streaming")
+    all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
+
+    # ---- the hospital test sets
+    names = _test_hospital_institutions(cfg.test_hospitals, per_institution)
+    if not names:
+        raise ValueError("hospital_and_random_test_sets: no institution name in the image database matches the chosen hospitals")
+    at_hospitals = pairs.filter(pl.col("institution").is_in(list(names)) & pl.col(key).is_not_null())
+    recent_from_year = int(cfg.recent_from_year)
+    no_year = at_hospitals.filter(pl.col("year").is_null()).height
+    if no_year:
+        logging.warning(f"hospital_and_random_test_sets: {no_year} mother x institution rows at the test hospitals have no "
+                        f"readable scan date: they count for the all-years hospital test set only")
+    hospital_all = set(at_hospitals.get_column(key).to_list())                                                 # test set 2
+    hospital_recent = set(at_hospitals.filter(pl.col("year") >= recent_from_year).get_column(key).to_list())   # test set 1
+
+    # ---- the random test sets: each a fraction of the SAME remainder, drawn without overlap
+    # (one random order of the remaining mothers, cut into consecutive pieces of the requested sizes)
+    remaining = sorted(all_mothers - hospital_all)
+    sizes = [int(len(remaining) * f) for f in fractions]
+    order = np.random.default_rng(seed=cfg.random_seed).permutation(len(remaining))
+    random_sets, offset = [], 0
+    for size in sizes:
+        random_sets.append({remaining[i] for i in order[offset:offset + size]})
+        offset += size
+    train = set(remaining) - set().union(*random_sets)
+
+    # ---- one row per mother: its group and the test sets it belongs to
+    groups = ([("test_hospitals_recent", hospital_recent), ("test_hospitals_older", hospital_all - hospital_recent)]
+              + [(f"test_random_{i + 1}", r) for i, r in enumerate(random_sets)] + [("train", train)])
+    assignment = pl.concat([pl.DataFrame({key: sorted(m), "split": [g] * len(m)}, schema={key: pl.String, "split": pl.String})
+                            for g, m in groups])
+    test_sets = [hospital_recent, hospital_all] + random_sets
+    assignment = assignment.with_columns([pl.col(key).is_in(list(t)).alias(f"test_set_{i + 1}") for i, t in enumerate(test_sets)])
+
+    # ---- checks and report
+    assert assignment.get_column(key).n_unique() == assignment.height == len(all_mothers), "a mother is in more than one group"
+    print(f"Mothers in total: {len(all_mothers):,}")
+    print(f"  test set 1 (test hospitals, scans from {recent_from_year}): {len(hospital_recent):,}")
+    print(f"  test set 2 (test hospitals, all years, incl. test set 1): {len(hospital_all):,}")
+    print(f"  mothers left for the random test sets: {len(remaining):,}")
+    for i, (fraction, r) in enumerate(zip(fractions, random_sets)):
+        print(f"  test set {i + 3} (random {fraction:.0%} of those {len(remaining):,}): {len(r):,}")
+    print(f"  train: {len(train):,}")
+    return assignment

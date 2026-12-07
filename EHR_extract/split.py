@@ -5,7 +5,12 @@ import os
 import polars as pl
 from datetime import datetime
 from dotenv import load_dotenv
-from EHR_extract.utils.custom_split_functions import kfold, preterm_custom1, test_hospitals
+from EHR_extract.utils.custom_split_functions import (
+    hospital_and_random_test_sets,
+    kfold,
+    preterm_custom1,
+    test_hospitals,
+)
 from EHR_extract.utils.paths import get_config_path
 from EHR_extract.utils.utils import RecursiveSearchpathPlugin, merge_population_tables
 from hydra.core.plugins import Plugins
@@ -15,7 +20,12 @@ Plugins.instance().register(RecursiveSearchpathPlugin)
 
 load_dotenv()
 
-custom_split_functions = {"preterm_custom1": preterm_custom1, "kfold": kfold, "test_hospitals": test_hospitals}
+custom_split_functions = {
+    "preterm_custom1": preterm_custom1,
+    "kfold": kfold,
+    "test_hospitals": test_hospitals,
+    "hospital_and_random_test_sets": hospital_and_random_test_sets,
+}
 
 
 def create_splits(
@@ -97,7 +107,7 @@ def create_splits(
     version_base="1.2",
 )
 def main(cfg: DictConfig) -> None:
-    train_df, test_df = create_splits(
+    splits = create_splits(
         population_cfg=cfg.population,
         update_train_split=cfg.get("update_train_split", False),
         update_test_split=cfg.get("update_test_split", False),
@@ -108,6 +118,22 @@ def main(cfg: DictConfig) -> None:
     )
 
     timestamp = datetime.today().strftime("%Y-%m-%d")
+
+    # a split function that returns ONE table (one row per individual with its "split" group and test-set columns)
+    # is written as a single split assignment file, to be used with paths.split_assignment_csv in extract.py
+    if isinstance(splits, pl.DataFrame):
+        assignment_path = os.path.join(cfg.paths.output_dir, f"split_assignment_{timestamp}.csv")
+        if os.path.exists(assignment_path):
+            logging.warning(
+                "A SPLIT ASSIGNMENT WITH AN IDENTICAL NAME ALREADY EXISTS. WILL NOT SAVE THE CURRENTLY GENERATED SPLIT."
+                "If this is intended manually delete the old split or change the output_dir."
+            )
+        else:
+            os.makedirs(cfg.paths.output_dir, exist_ok=True)
+            splits.write_csv(assignment_path, separator=",")
+            print(f"Written: {assignment_path}")
+        return
+    train_df, test_df = splits
 
     train_output_path = os.path.join(cfg.paths.output_dir, f"train_split_{cfg.holdout_frac}_{timestamp}.csv")
     test_output_path = os.path.join(cfg.paths.output_dir, f"test_split_{cfg.holdout_frac}_{timestamp}.csv")

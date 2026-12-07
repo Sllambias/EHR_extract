@@ -248,6 +248,26 @@ def make_train_test_split(holdout_csv_path, population, split_key):
     return train, test
 
 
+def add_split_assignment(split_assignment_csv, population, split_key):
+    """Add the split columns ("split", test_set_1, test_set_2, ...) of a split assignment file to the population,
+    matched on split_key. Individuals not in the file get split = "not_in_split" (and False in the test-set
+    columns) and are counted in the log."""
+    assignment = pl.read_csv(split_assignment_csv, infer_schema_length=0)
+    test_set_columns = [c for c in assignment.columns if c.startswith("test_set_")]
+    assignment = assignment.with_columns([(pl.col(c) == "true") for c in test_set_columns])
+    population = population.with_columns(pl.col(split_key).cast(pl.String))
+    population = population.join(assignment, on=split_key, how="left")
+    population = population.with_columns(pl.col("split").fill_null("not_in_split"),
+                                         *[pl.col(c).fill_null(False) for c in test_set_columns])
+    missing = population.filter(pl.col("split") == "not_in_split").get_column(split_key).n_unique()
+    if missing:
+        logging.warning(f"{missing} {split_key} values are not in the split assignment {split_assignment_csv}: "
+                        f'split = "not_in_split". Was the split made on another data pull?')
+    counts = population.group_by("split").agg(pl.col(split_key).n_unique().alias("ids"), pl.len().alias("rows")).sort("split")
+    logging.info(f"Split assignment added:\n{counts}")
+    return population
+
+
 def write_population(population, cfg, suffix):
     """Write the population with the date_columns as YYYY-MM-DD."""
     population = format_dates(population, cfg.get("date_columns", []))
@@ -292,6 +312,11 @@ def main(cfg: DictConfig) -> None:
             d[i].update(discards[i][4])
 
     discards_file_path.write_text(json.dumps(d, indent=4))
+
+    # split assignment (from split.py, e.g. hospital_and_random_test_sets): adds the columns "split" and
+    # test_set_1, test_set_2, ... to every row, matched on split_key (the mother)
+    if cfg.paths.get("split_assignment_csv", None) is not None:
+        population = add_split_assignment(cfg.paths.split_assignment_csv, population, cfg.population.split_key)
 
     write_population(population, cfg, "_train_and_test")
 
