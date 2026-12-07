@@ -59,6 +59,7 @@ it, and each run writes `<output_dir>/log/{config,hydra,overrides}.yaml` alongsi
 | [`split_tables_on_hashes.py`](EHR_extract/split_tables_on_hashes.py) | One `.xlsx` per patient for chart review | [docs/filter_tables.md](docs/filter_tables.md) |
 | [`get_imgs_from_db.py`](EHR_extract/get_imgs_from_db.py) | Snapshot the ultrasound SQLite DB to `all_images_<date>.csv` | below |
 | [`summary.py`](EHR_extract/summary.py) | Per-column distributions | [docs/known_limitations.md](docs/known_limitations.md) |
+| [`count_ids.py`](EHR_extract/count_ids.py) | Unique mothers and children in SP, SDS and an imaging snapshot, and their overlap | [configs/counts/count_ids.yaml](configs/counts/count_ids.yaml) |
 
 The usual order:
 
