@@ -1,0 +1,1250 @@
+defaults:
+  - default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  input_dir_SP: /storage/archive/UCPH/DeepFetal/SP/tables
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/BEST-BEFORE/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  distribution_save_path: ${paths.output_dir}/${hydra:job.config_name}_distribution
+  holdout_csv: /projects/users/data/UCPH/DeepFetal/projects/common/splits/split_V4-1/test_split_0.15_2026-11-16.csv
+  img_sequence_predictions: /storage/archive/UCPH/DeepFetal/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_outputs.csv
+  imaging_table: /projects/users/data/UCPH/DeepFetal/ultrasound/tables/database_snapshots/all_images_2026-11-11.csv
+
+strict: True
+
+population: 
+  population_key: CPR_BARN
+  split_key: CPR_MOR
+  file_path_key: FILE_PATH
+  deduplication_key: CPR_BARN
+  tables: 
+    - table: ${paths.input_dir_SDS}/mfr.csv
+      columns:
+        CPR_BARN: CPR_BARN
+        CPR_MOR: CPR_MODER
+        GA: GESTATIONSALDER_DAGE
+        BIRTHDAY: FOEDSELSDATO
+    - table: ${paths.input_dir_SDS}/nyfoedte.csv
+      columns:
+        CPR_BARN: CPRnummer_Barn
+        CPR_MOR: CPRnummer_Mor
+        GA: Gestationsalder
+        BIRTHDAY: FoedselsDato_Barn
+  composed_tables:
+    - merge_on: CPR_BARN
+      format_SP_GA: True
+      tables:
+        - table: ${paths.input_dir_SP}/Population.csv
+          columns:
+            CPR_BARN: BABY_CPR
+            CPR_MOR: MOR_CPR
+            BIRTHDAY: Fødselstidspunkt
+        - table: ${paths.input_dir_SP}/Barn - Fødselsinfo.csv
+          columns:
+            CPR_BARN: BABY_CPR
+            GA: Gestationsalder
+
+time_conditionals:
+  # Child age 0 to < N days at the record date, as in Steffen's (SEK) definitions.
+  first_28_days:
+    min_date: {date_col: BIRTHDAY, offset_days: 0}
+    max_date: {date_col: BIRTHDAY, offset_days: 27}
+  first_365_days:
+    min_date: {date_col: BIRTHDAY, offset_days: 0}
+    max_date: {date_col: BIRTHDAY, offset_days: 364}
+
+conditional_criteria:
+  # Keep births from 34+0 (238 days) up to 43+0 (301 days).
+  # A birth before 34+0 cannot have a scan at 34-37 weeks, so it is removed here.
+  # The scan-time window (34+0 to 37+6) is applied in imaging_matching_criteria.
+  - action: exclude
+    conditions: 
+      - standard: 
+        table: population
+        match_on: CPR_BARN
+        column: GA
+        operator: ">"
+        value: 301
+      - standard: or
+        table: population
+        match_on: CPR_BARN
+        column: GA
+        operator: "<"
+        value: 238
+  # Exclude multiple births (twins, triplets): mfr 2009-2018, nyfoedte 2019+
+  - action: exclude
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: FLERFOLDSFOEDSEL_BEREGNET
+        operator: ">"
+        value: 1
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: AntalBoernIFoedslen
+        operator: ">"
+        value: 1
+
+  # Apgar score at 5 minutes: from Fødselsresume, else from nyfoedte.csv, else from mfr.csv
+  - action: add_column
+    name: APGAR_5
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 1.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: BABY_Fødsel_ID
+          right_on: BABY_Fødsel_ID
+        match_on: BABY_CPR
+        retrieve: Apgar 5
+        date_col: Placenta dato  # 38 babies have 2 different Apgar 5 in SP: keep the latest
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: Apgarscore
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: APGARSCORE_EFTER5MINUTTER
+
+  # Days in neonatal ward (mfr only, 2009-2018). Raw value; neonatal admission = days > 0 (any neonatal dept., not only NICU)
+  - action: add_column
+    name: NICU_DAYS
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: SENGEDAGE_NEONATALAFDELING_BARN
+
+  # Live birth or stillbirth: from mfr, else from nyfoedte. Raw value, coding to be checked
+  - action: add_column
+    name: LIVE_OR_STILLBIRTH
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: LEVENDE_ELLER_DOEDFOEDT
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: LevendefoedtDoedfoedt
+
+  # Age at death in days: mfr (2009-2018), else nyfoedte DoedFoersteAar_Barn (2019+, deaths in the first year)
+  - action: add_column
+    name: AGE_AT_DEATH_DAYS
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: ALDERVEDDOED_DAGE_BARN
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: DoedFoersteAar_Barn
+
+  # Neonatal admission, LPR3 (2019+): a contact in a neonatal/paediatric inpatient unit starting at age 0-1 day.
+  # 20 units chosen from organisationer names + data (>=50% of newborn contacts >=12 h). Any duration:
+  # gives 10-12% of live births vs 9-10% from mfr SENGEDAGE_NEONATALAFDELING_BARN in 2014-2018.
+  - action: add_column
+    name: NEO_ADM_LPR3
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/barn_kontakter.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Nyfoedt
+          right_on: DW_EK_Nyfoedt
+        match_on: CPRnummer_Barn
+        column: SHAK_Afsnit
+        operator: in
+        value: ["6620241", "4202250", "1301471", "1330602", "6007110", "1516370", "2000100", "5501046", "8001251", "3800B00", "6630091", "3800N91", "7005151", "5000220", "3800H80", "6650241", "6640241", "3800V90", "8003161", "1301321"]
+        filters:
+          - {column: Alder_Ind_Dage, operator: between, value: [0, 1]}
+
+  # Umbilical arterial pH (SP, 2 regions, 2016+). Raw value; decimal comma or dot, cleaned later
+  - action: add_column
+    name: PH_ARTERIAL
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 2.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: BABY_Fødsel_ID
+          right_on: BABY_Fødsel_ID
+        match_on: BABY_CPR
+        column: Navn
+        operator: "=="
+        value: Arterie pH
+        retrieve: Værdi
+        date_col: Dato
+
+
+  # Umbilical arterial pH < 7.00 in at least one valid measurement (True/False)
+  # Sources: navlesnorsblod_analyse (2009-2018; arterial or unspecified sample, venous excluded),
+  # barn_resultater RDA46 (2019+), SP Arterie pH (2 regions, 2016+). Several values per child are fine:
+  # each row is checked on its own. Values with a decimal comma are parsed by to_number.
+  - action: add_column
+    name: PH_LT7
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/navlesnorsblod_analyse.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: PH_VAERDI
+        operator: "<"
+        value: 7.0
+        filters:
+          - {column: SKSKODE, operator: in, value: [ZZ4229A, ZZ4232A, ZZ4229, ZZ4232]}
+          - {column: PH_VAERDI, operator: between, value: [6.0, 8.0]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/barn_resultater.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Nyfoedt
+          right_on: DW_EK_Nyfoedt
+        match_on: CPRnummer_Barn
+        column: ResultatVaerdi
+        operator: "<"
+        value: 7.0
+        filters:
+          - {column: ResultatType, operator: startswith_any, value: [RDA46]}
+          - {column: ResultatVaerdi, operator: between, value: [6.0, 8.0]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 2.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: BABY_Fødsel_ID
+          right_on: BABY_Fødsel_ID
+        match_on: BABY_CPR
+        column: Værdi
+        operator: "<"
+        value: 7.0
+        filters:
+          - {column: Navn, operator: "==", value: Arterie pH}
+          - {column: Værdi, operator: between, value: [6.0, 8.0]}
+
+  # At least one valid umbilical arterial pH measurement (6.0-8.0); False = not measured
+  # Sources: navlesnorsblod_analyse (2009-2018; arterial or unspecified sample, venous excluded),
+  # barn_resultater RDA46 (2019+), SP Arterie pH (2 regions, 2016+). Several values per child are fine:
+  # each row is checked on its own. Values with a decimal comma are parsed by to_number.
+  - action: add_column
+    name: PH_MEASURED
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/navlesnorsblod_analyse.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: PH_VAERDI
+        operator: between
+        value: [6.0, 8.0]
+        filters:
+          - {column: SKSKODE, operator: in, value: [ZZ4229A, ZZ4232A, ZZ4229, ZZ4232]}
+          - {column: PH_VAERDI, operator: between, value: [6.0, 8.0]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/barn_resultater.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Nyfoedt
+          right_on: DW_EK_Nyfoedt
+        match_on: CPRnummer_Barn
+        column: ResultatVaerdi
+        operator: between
+        value: [6.0, 8.0]
+        filters:
+          - {column: ResultatType, operator: startswith_any, value: [RDA46]}
+          - {column: ResultatVaerdi, operator: between, value: [6.0, 8.0]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 2.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: BABY_Fødsel_ID
+          right_on: BABY_Fødsel_ID
+        match_on: BABY_CPR
+        column: Værdi
+        operator: between
+        value: [6.0, 8.0]
+        filters:
+          - {column: Navn, operator: "==", value: Arterie pH}
+          - {column: Værdi, operator: between, value: [6.0, 8.0]}
+
+  # ===== Neonatal outcomes as defined by Steffen E. Kristensen (SEK, 2026-11-27) =====
+
+  # ----- window: age 0 to < 365 days -----
+
+  # Necrotizing enterocolitis, record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: NEC_365D
+    conditions:
+      - standard:
+        table: &lpr2_diag
+          table1: ${paths.input_dir_SDS}/t_diag.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: V_RECNUM
+          right_on: K_RECNUM
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP77, P77, DP779, P779]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: &lpr3_diag
+          table1: ${paths.input_dir_SDS}/barn_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Nyfoedt
+          right_on: DW_EK_Nyfoedt
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP77, P77, DP779, P779]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Bronchopulmonary dysplasia, record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: BPD_365D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP271, P271, DP271A, P271A, DP271B, P271B]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP271, P271, DP271A, P271A, DP271B, P271B]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Cerebral haemorrhage, IVH grade III-IV (in the primary composite), record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: IVH_3_4_365D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP522, P522, DP524, P524]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP522, P522, DP524, P524]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Brain injury, broad list (separate outcome), record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: BRAIN_INJURY_365D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DI61, I61, DI610, I610, DI611, I611, DI612, I612, DI613, I613, DI614, I614, DI615, I615, DI616, I616, DI618, I618, DI619, I619, DI62, I62, DI63, I63, DP52, P52, DP521, P521, DP522, P522, DP524, P524, DP910, P910, DP912, P912, DP10, P10]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DI61, I61, DI610, I610, DI611, I611, DI612, I612, DI613, I613, DI614, I614, DI615, I615, DI616, I616, DI618, I618, DI619, I619, DI62, I62, DI63, I63, DP52, P52, DP521, P521, DP522, P522, DP524, P524, DP910, P910, DP912, P912, DP10, P10]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Hypoxic-ischemic encephalopathy, record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: HIE_365D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP910, P910, DP911, P911, DP912, P912, DP913, P913, DP914, P914, DP915, P915, DP916, P916]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP910, P910, DP911, P911, DP912, P912, DP913, P913, DP914, P914, DP915, P915, DP916, P916]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Sepsis (18 codes), record at age 0 to < 365 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: SEPSIS_365D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DG00, G00, DA40, A40, DA41, A41, DP35, P35, DP36, P36, DP360, P360, DP361, P361, DP362, P362, DP363, P363, DP364, P364, DP365, P365, DP368, P368, DP369, P369, DA267, A267, DA427, A427, DA499A, A499A, DA548G, A548G, DB377, B377]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_365_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DG00, G00, DA40, A40, DA41, A41, DP35, P35, DP36, P36, DP360, P360, DP361, P361, DP362, P362, DP363, P363, DP364, P364, DP365, P365, DP368, P368, DP369, P369, DA267, A267, DA427, A427, DA499A, A499A, DA548G, A548G, DB377, B377]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_365_days
+
+  # Mechanical ventilation: mfr respirator field has a BGDA code (birth admission, 2009-2018),
+  # or procedure code BGDA0 at age 0 to < 365 days in LPR2 (2009-2018) or LPR3 (2019+)
+  - action: add_column
+    name: MECH_VENT_365D
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: RESPIRATORBEH_NEONATALAFDELING
+        operator: startswith_any
+        value: [BGDA]
+      - standard: or
+        table: &lpr2_proc
+          table1: ${paths.input_dir_SDS}/t_sksube.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: V_RECNUM
+          right_on: K_RECNUM
+        match_on: V_CPR
+        column: C_OPR
+        operator: startswith_any
+        value: [BGDA0]
+        date_col: D_ODTO
+        time_window: first_365_days
+      - standard: or
+        table: &lpr3_proc
+          table1: ${paths.input_dir_SDS}/barn_procedurer.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Nyfoedt
+          right_on: DW_EK_Nyfoedt
+        match_on: CPRnummer_Barn
+        column: ProcedureKode
+        operator: startswith_any
+        value: [BGDA0]
+        date_col: StartDato_Procedure
+        time_window: first_365_days
+
+  # ----- window: age 0 to < 28 days -----
+
+  # Necrotizing enterocolitis, record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: NEC_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP77, P77, DP779, P779]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP77, P77, DP779, P779]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Bronchopulmonary dysplasia, record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: BPD_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP271, P271, DP271A, P271A, DP271B, P271B]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP271, P271, DP271A, P271A, DP271B, P271B]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Cerebral haemorrhage, IVH grade III-IV (in the primary composite), record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: IVH_3_4_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP522, P522, DP524, P524]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP522, P522, DP524, P524]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Brain injury, broad list (separate outcome), record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: BRAIN_INJURY_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DI61, I61, DI610, I610, DI611, I611, DI612, I612, DI613, I613, DI614, I614, DI615, I615, DI616, I616, DI618, I618, DI619, I619, DI62, I62, DI63, I63, DP52, P52, DP521, P521, DP522, P522, DP524, P524, DP910, P910, DP912, P912, DP10, P10]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DI61, I61, DI610, I610, DI611, I611, DI612, I612, DI613, I613, DI614, I614, DI615, I615, DI616, I616, DI618, I618, DI619, I619, DI62, I62, DI63, I63, DP52, P52, DP521, P521, DP522, P522, DP524, P524, DP910, P910, DP912, P912, DP10, P10]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Hypoxic-ischemic encephalopathy, record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: HIE_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DP910, P910, DP911, P911, DP912, P912, DP913, P913, DP914, P914, DP915, P915, DP916, P916]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DP910, P910, DP911, P911, DP912, P912, DP913, P913, DP914, P914, DP915, P915, DP916, P916]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Sepsis (18 codes), record at age 0 to < 28 days. A or B diagnosis, codes matched as prefixes.
+  # LPR2 (2009-2018) or LPR3 (2019+; diagnoses later refuted are dropped)
+  - action: add_column
+    name: SEPSIS_28D
+    conditions:
+      - standard:
+        table: *lpr2_diag
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: [DG00, G00, DA40, A40, DA41, A41, DP35, P35, DP36, P36, DP360, P360, DP361, P361, DP362, P362, DP363, P363, DP364, P364, DP365, P365, DP368, P368, DP369, P369, DA267, A267, DA427, A427, DA499A, A499A, DA548G, A548G, DB377, B377]
+        filters:
+          - {column: C_DIAGTYPE, operator: in, value: [A, B]}
+        date_col: D_INDDTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_diag
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DG00, G00, DA40, A40, DA41, A41, DP35, P35, DP36, P36, DP360, P360, DP361, P361, DP362, P362, DP363, P363, DP364, P364, DP365, P365, DP368, P368, DP369, P369, DA267, A267, DA427, A427, DA499A, A499A, DA548G, A548G, DB377, B377]
+        filters:
+          - {column: DiagnoseType, operator: in, value: [A, B]}
+          - {column: SenereAfkraeftet, operator: "!=", value: Ja}
+        date_col: StartDato_Kontakt
+        time_window: first_28_days
+
+  # Mechanical ventilation: mfr respirator field has a BGDA code (birth admission, 2009-2018),
+  # or procedure code BGDA0 at age 0 to < 28 days in LPR2 (2009-2018) or LPR3 (2019+)
+  - action: add_column
+    name: MECH_VENT_28D
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: RESPIRATORBEH_NEONATALAFDELING
+        operator: startswith_any
+        value: [BGDA]
+      - standard: or
+        table: *lpr2_proc
+        match_on: V_CPR
+        column: C_OPR
+        operator: startswith_any
+        value: [BGDA0]
+        date_col: D_ODTO
+        time_window: first_28_days
+      - standard: or
+        table: *lpr3_proc
+        match_on: CPRnummer_Barn
+        column: ProcedureKode
+        operator: startswith_any
+        value: [BGDA0]
+        date_col: StartDato_Procedure
+        time_window: first_28_days
+
+
+  # ===== Maternal / delivery outcomes (one row per child; twins are excluded, so one birth per child) =====
+  # 2009-2018: mfr side tables (FK_MFR -> mfr.PK_MFR). 2019+: nyfoedte columns and mor_* tables (DW_EK_Foedsel).
+
+  # Caesarean section (any), KMCA
+  - action: add_column
+    name: CS
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/kejsersnit.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [KMCA]
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Kejsersnit
+        operator: startswith_any
+        value: [KMCA]
+
+  # Planned caesarean, KMCA10B
+  - action: add_column
+    name: CS_PLANNED
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/kejsersnit.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [KMCA10B]
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Kejsersnit
+        operator: startswith_any
+        value: [KMCA10B]
+
+  # Emergency caesarean, KMCA10A/C/D/E
+  - action: add_column
+    name: CS_EMERGENCY
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/kejsersnit.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [KMCA10A, KMCA10C, KMCA10D, KMCA10E]
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Kejsersnit
+        operator: startswith_any
+        value: [KMCA10A, KMCA10C, KMCA10D, KMCA10E]
+
+  # Induction of labour: any row in igangsaettelse (2009-2018); medical, HSP or balloon = Ja (2019+)
+  - action: add_column
+    name: INDUCTION
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/igangsaettelse.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: FK_MFR
+        operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Igangsaettelse_Medicinsk
+        operator: "=="
+        value: Ja
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Igangsaettelse_HSP
+        operator: "=="
+        value: Ja
+      - standard: or
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Igangsaettelse_Ballonkateter
+        operator: "=="
+        value: Ja
+
+  # Operative vaginal delivery: mfr VAKUUMEKSTRAKTION or TANG_FORLOESNING filled (2009-2018),
+  # or procedure KMAE (vacuum) / KMAF (forceps) in mor_procedurer (2019+)
+  - action: add_column
+    name: OPVAG
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: VAKUUMEKSTRAKTION
+        operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
+        filters:
+          - {column: VAKUUMEKSTRAKTION, operator: not_in, value: [" ", "", "."]}
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: TANG_FORLOESNING
+        operator: not_null
+        value: null  # not used by not_null, but extract.py reads condition.value
+        filters:
+          - {column: TANG_FORLOESNING, operator: not_in, value: [" ", "", "."]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_procedurer.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: ProcedureKode
+        operator: startswith_any
+        value: [KMAE, KMAF]
+
+  # Postpartum haemorrhage >= 500 ml: codes DO720A/B, DO721C/D (2009-2018) or measured blood loss >= 500 ml (blodmaengde 2009-2018, RDB22 2019+)
+  # Blood loss in ml: blodmaengde (2011-2018), VPHnnnn add-on code under DO720 in mor_diagnoser (2019-2021, nnnn = ml;
+  # VPH9999 = unknown), RDB22 in mor_resultater (2021+). 2009-2010 have no blood-loss source.
+  - action: add_column
+    name: PPH_500
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/bristning.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720A, O720A, DO720B, O720B, DO721C, O721C, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/infektioner.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720A, O720A, DO720B, O720B, DO721C, O721C, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/andre_foedselskomplikationer.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720A, O720A, DO720B, O720B, DO721C, O721C, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720A, O720A, DO720B, O720B, DO721C, O721C, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: BLODMAENGDE
+        operator: ">="
+        value: 500
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_resultater.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: ResultatVaerdi
+        operator: ">="
+        value: 500
+        filters:
+          - {column: ResultatType, operator: startswith_any, value: [RDB22]}
+          - {column: ResultatVaerdi, operator: between, value: [0, 20000]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO720A, O720A, DO720B, O720B, DO721C, O721C, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [VPH05, VPH06, VPH07, VPH08, VPH09, VPH1, VPH2, VPH3, VPH4, VPH5, VPH6, VPH7, VPH8, VPH9]
+        filters:
+          - {column: DiagnoseKode_Parent, operator: startswith_any, value: [DO72]}
+          - {column: DiagnoseKode, operator: not_in, value: [VPH9999]}
+  # Postpartum haemorrhage > 1000 ml: codes DO720B, DO721D (2009-2018) or measured blood loss > 1000 ml
+  # Blood loss in ml: blodmaengde (2011-2018), VPHnnnn add-on code under DO720 in mor_diagnoser (2019-2021, nnnn = ml;
+  # VPH9999 = unknown), RDB22 in mor_resultater (2021+). 2009-2010 have no blood-loss source.
+  - action: add_column
+    name: PPH_1000
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/bristning.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720B, O720B, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/infektioner.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720B, O720B, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/andre_foedselskomplikationer.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720B, O720B, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO720B, O720B, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: BLODMAENGDE
+        operator: ">"
+        value: 1000
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_resultater.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: ResultatVaerdi
+        operator: ">"
+        value: 1000
+        filters:
+          - {column: ResultatType, operator: startswith_any, value: [RDB22]}
+          - {column: ResultatVaerdi, operator: between, value: [0, 20000]}
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO720B, O720B, DO721D, O721D]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [VPH1001, VPH1002, VPH1003, VPH1004, VPH1005, VPH1006, VPH1007, VPH1008, VPH1009, VPH101, VPH102, VPH103, VPH104, VPH105, VPH106, VPH107, VPH108, VPH109, VPH11, VPH12, VPH13, VPH14, VPH15, VPH16, VPH17, VPH18, VPH19, VPH2, VPH3, VPH4, VPH5, VPH6, VPH7, VPH8, VPH9]
+        filters:
+          - {column: DiagnoseKode_Parent, operator: startswith_any, value: [DO72]}
+          - {column: DiagnoseKode, operator: not_in, value: [VPH9999]}
+  # Severe perineal tear, DO702, DO703
+  - action: add_column
+    name: PERINEAL_TEAR
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/bristning.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO702, O702, DO703, O703]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/infektioner.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO702, O702, DO703, O703]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/andre_foedselskomplikationer.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO702, O702, DO703, O703]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO702, O702, DO703, O703]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO702, O702, DO703, O703]
+
+  # Maternal infection, DO752, DO753, DO411, DO85, DO86: mfr side tables, mor_diagnoser (2019+),
+  # or the mother's LPR2 diagnoses -7..+42 days around birth (2009-2018)
+  - action: add_column
+    name: MATERNAL_INFECTION
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/bristning.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO752, O752, DO753, O753, DO411, O411, DO85, O85, DO86, O86]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/infektioner.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO752, O752, DO753, O753, DO411, O411, DO85, O85, DO86, O86]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/andre_foedselskomplikationer.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO752, O752, DO753, O753, DO411, O411, DO85, O85, DO86, O86]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO752, O752, DO753, O753, DO411, O411, DO85, O85, DO86, O86]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO752, O752, DO753, O753, DO411, O411, DO85, O85, DO86, O86]
+      - custom: or
+        function: find_mother_lpr2_events
+        args:
+          event_table: ${paths.input_dir_SDS}/t_diag.csv
+          event_code_column: C_DIAG
+          admission_table: ${paths.input_dir_SDS}/t_adm.csv
+          codes: [DO752, DO753, DO411, DO85, DO86]
+          min_days: -7
+          max_days: 42
+  # Retained placenta, DO73: mfr side tables, mor_diagnoser (2019+), or the mother's LPR2 diagnoses -7..+42 days (2009-2018)
+  - action: add_column
+    name: RETAINED_PLACENTA
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/bristning.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO73, O73]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/infektioner.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO73, O73]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/andre_foedselskomplikationer.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO73, O73]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/blodmaengde.csv
+          table2: ${paths.input_dir_SDS}/mfr.csv
+          left_on: FK_MFR
+          right_on: PK_MFR
+        match_on: CPR_BARN
+        column: SKSKODE
+        operator: startswith_any
+        value: [DO73, O73]
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO73, O73]
+      - custom: or
+        function: find_mother_lpr2_events
+        args:
+          event_table: ${paths.input_dir_SDS}/t_diag.csv
+          event_code_column: C_DIAG
+          admission_table: ${paths.input_dir_SDS}/t_adm.csv
+          codes: [DO73]
+          min_days: -7
+          max_days: 42
+  # Maternal blood transfusion, BOQA, BOQB, BOUA, BOUB: mor_procedurer (2019+) or the mother's LPR2 procedures -7..+42 days (2009-2018)
+  - action: add_column
+    name: TRANSFUSION
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SDS}/mor_procedurer.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Barn
+        column: ProcedureKode
+        operator: startswith_any
+        value: [BOQA, BOQB, BOUA, BOUB]
+      - custom: or
+        function: find_mother_lpr2_events
+        args:
+          event_table: ${paths.input_dir_SDS}/t_sksube.csv
+          event_code_column: C_OPR
+          admission_table: ${paths.input_dir_SDS}/t_adm.csv
+          codes: [BOQA, BOQB, BOUA, BOUB]
+          event_date_column: D_ODTO
+          min_days: -7
+          max_days: 42
+
+imaging_table:
+  table: ${paths.imaging_table}
+  columns:
+    CPR_MOR: file_hash  # new uniform hash (was phair_hash)
+    FILE_PATH: file_path
+    STUDY_DATE: study_date
+    NO_OCR_FILE_PATH: no_ocr_preprocessed_file_path
+
+
+imaging_matching_criteria:
+  # Keep only images taken at GA 34+0 to 37+6 (238-265 days) at scan time.
+  # The function uses strict < and >, so 237 and 266 include 238 and 265.
+  - function: find_images_within_time_windows
+    args:
+      scan_date_column: STUDY_DATE
+      image_path_column: ${population.file_path_key}
+      population_delivery_date_column: BIRTHDAY
+      population_ga_in_days_at_delivery_column: GA
+      min_diff_days_scan_to_delivery: 0
+      max_diff_days_scan_to_delivery: 99999
+      min_ga_in_days_at_scan: 237
+      max_ga_in_days_at_scan: 266
+  - function: find_images_with_predicted_classes
+    args:
+      table: ${paths.img_sequence_predictions}
+      classes: [4,6,10,24,25]
+      image_path_column: file_path
+      class_column: max_pred
+      population_image_path_column: ${population.file_path_key}
+  # Cohort F (decided 18 Nov): the child's FIRST scan at 34+0-37+6 has at least one biometry view
+  # (4 transthalamic, 6 AC, 10 FL) and at least one Doppler view (24 MCA, 25 UA).
+  # All images of kept children are kept (training uses all scans).
+  # Cohort H (ablation): scan_selection: any, min: 3 and min: 2.
+  - function: find_pregnancies_with_required_views
+    args:
+      table: ${paths.img_sequence_predictions}
+      class_column: max_pred
+      image_path_column: file_path
+      population_image_path_column: ${population.file_path_key}
+      scan_date_column: STUDY_DATE
+      required_views:
+        - {classes: [4, 6, 10], min: 1}
+        - {classes: [24, 25], min: 1}
+      scan_selection: first
+      keep_images: all
