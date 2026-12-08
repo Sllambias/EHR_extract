@@ -910,8 +910,11 @@ def find_neonatal_stay(
     age_column="Alder_Ind_Dage",
     max_start_age_days=28,
     first_contact_max_age_days=1,
+    count="nights",
 ):
     """Children with a neonatal stay of at least min_days (LPR3, 2019+).
+
+    count: "nights" (end date - start date, as mfr SENGEDAGE counts bed days; default) or "hours" (end - start time / 24).
 
     Contacts in the given units that start at age 0..max_start_age_days are summed (end - start, in days),
     for children who have at least one such contact starting at age 0..first_contact_max_age_days
@@ -931,8 +934,13 @@ def find_neonatal_stay(
         .with_columns(pl.col(age_column).cast(pl.Int32, strict=False).alias("_age"))
         .filter(pl.col(unit_column).str.strip_chars().is_in(units) & pl.col("_age").is_between(0, max_start_age_days))
         .with_columns(
-            ((ts("SlutDato_Kontakt", "SlutTidspunkt_Kontakt") - ts("StartDato_Kontakt", "StartTidspunkt_Kontakt"))
-             .dt.total_minutes() / 1440).alias("_days")
+            (
+                (pl.col("SlutDato_Kontakt").str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False)
+                 - pl.col("StartDato_Kontakt").str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False)).dt.total_days()
+                if count == "nights" else
+                (ts("SlutDato_Kontakt", "SlutTidspunkt_Kontakt") - ts("StartDato_Kontakt", "StartTidspunkt_Kontakt"))
+                .dt.total_minutes() / 1440
+            ).alias("_days")
         )
         .collect()
     )
