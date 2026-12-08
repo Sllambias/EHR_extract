@@ -896,3 +896,57 @@ def find_mother_lpr2_events(
     logging.info(f"find_mother_lpr2_events: {len(matched)} children matched for codes {codes}")
     return matched
 
+
+def find_neonatal_stay(
+    contacts_table,
+    link_table,
+    units,
+    min_days,
+    population,
+    population_key_column,
+    link_key="DW_EK_Nyfoedt",
+    child_id_column="CPRnummer_Barn",
+    unit_column="SHAK_Afsnit",
+    age_column="Alder_Ind_Dage",
+    max_start_age_days=28,
+    first_contact_max_age_days=1,
+):
+    """Children with a neonatal stay of at least min_days (LPR3, 2019+).
+
+    Contacts in the given units that start at age 0..max_start_age_days are summed (end - start, in days),
+    for children who have at least one such contact starting at age 0..first_contact_max_age_days
+    (an admission from birth). Returns the set of child IDs (population_key_column).
+    """
+    units = [str(u) for u in units]
+
+    def ts(d, t):
+        return (
+            pl.col(d).str.slice(0, 10) + " " + pl.col(t).fill_null("00:00:00").str.slice(0, 8)
+        ).str.to_datetime("%Y-%m-%d %H:%M:%S", strict=False)
+
+    k = (
+        pl.scan_csv(contacts_table, infer_schema=False)
+        .select(link_key, unit_column, age_column, "StartDato_Kontakt", "StartTidspunkt_Kontakt",
+                "SlutDato_Kontakt", "SlutTidspunkt_Kontakt")
+        .with_columns(pl.col(age_column).cast(pl.Int32, strict=False).alias("_age"))
+        .filter(pl.col(unit_column).str.strip_chars().is_in(units) & pl.col("_age").is_between(0, max_start_age_days))
+        .with_columns(
+            ((ts("SlutDato_Kontakt", "SlutTidspunkt_Kontakt") - ts("StartDato_Kontakt", "StartTidspunkt_Kontakt"))
+             .dt.total_minutes() / 1440).alias("_days")
+        )
+        .collect()
+    )
+    from_birth = k.filter(pl.col("_age") <= first_contact_max_age_days).select(link_key).unique()
+    stay = (
+        k.join(from_birth, on=link_key, how="semi")
+        .group_by(link_key)
+        .agg(pl.col("_days").clip(lower_bound=0).sum().alias("_los"))
+        .filter(pl.col("_los") >= min_days)
+    )
+    link = pl.scan_csv(link_table, infer_schema=False).select(link_key, child_id_column).collect()
+    ids = stay.join(link, on=link_key, how="inner").get_column(child_id_column)
+    keys = set(population.get_column(population_key_column).to_list())
+    matched = set(ids.to_list()) & keys
+    logging.info(f"find_neonatal_stay: {len(matched)} children with a neonatal stay >= {min_days} days")
+    return matched
+

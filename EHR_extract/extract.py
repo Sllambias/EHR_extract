@@ -39,11 +39,12 @@ load_dotenv()
 Plugins.instance().register(RecursiveSearchpathPlugin)
 
 
-from EHR_extract.utils.custom_find_functions import find_pregnancies_with_required_views, find_mother_lpr2_events
+from EHR_extract.utils.custom_find_functions import find_pregnancies_with_required_views, find_mother_lpr2_events, find_neonatal_stay
 
 custom_functions = {
     "find_pregnancies_with_required_views": find_pregnancies_with_required_views,
     "find_mother_lpr2_events": find_mother_lpr2_events,
+    "find_neonatal_stay": find_neonatal_stay,
     "find_close_births": find_close_births,
     "find_images_within_time_windows": find_images_within_time_windows,
     "find_images_with_predicted_classes": find_images_with_predicted_classes,
