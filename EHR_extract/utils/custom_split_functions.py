@@ -129,9 +129,11 @@ def normalise_institution(name):
 
 
 def _test_hospital_institutions(th, per_institution):
-    """Institution names (as written in the image database) that belong to the test hospitals.
+    """Institution names (as written in the image database) of the test hospitals, and of unknown sites.
     th: the config's test_hospitals block (mapping_file, sites, institutions).
     per_institution: one row per institution name in the image database, with its images and mothers.
+    Returns (test hospital names, unknown names). Unknown = the name is empty, not in the mapping, or mapped
+    with site: null (the mapping's way of saying the name does not identify a hospital, e.g. a scanner vendor).
     Used by test_hospitals and hospital_and_random_test_sets."""
     sites = set(th.get("sites") or [])
     raw_institutions = {normalise_institution(n) for n in (th.get("institutions") or [])}
@@ -159,25 +161,28 @@ def _test_hospital_institutions(th, per_institution):
             raise ValueError(f"test_hospitals: sites {sorted(unknown)} are not in {th.mapping_file}")
 
     unmapped = []
+    unknown_names = set()
     for row in per_institution.iter_rows(named=True):
         norm = normalise_institution(row["institution"])
         if norm in raw_institutions or site_of.get(norm) in sites:
-            names.add(row["institution"])          # a test hospital
+            names.add(row["institution"])
         elif site_of and norm not in site_of:
-            unmapped.append(row)                   # not in the mapping: treated as NOT a test hospital
+            unmapped.append(row)
+            unknown_names.add(row["institution"])
+        elif not norm or (norm in site_of and site_of[norm] is None):
+            unknown_names.add(row["institution"])
     if unmapped:
         unmapped.sort(key=lambda r: r["images"], reverse=True)
         n_img = sum(r["images"] for r in unmapped)
         logging.warning(f"test_hospitals: {len(unmapped)} institution name(s) with {n_img:,} images are NOT in "
-                        f"{th.mapping_file}; they are treated as NOT a test hospital (their mothers go to train "
-                        f"unless they also have images at a test hospital). Check that none of them belongs to a "
-                        f"held-out hospital (largest first):")
+                        f"{th.mapping_file}; they are not treated as a test hospital. Check that none of them "
+                        f"belongs to a held-out hospital (largest first):")
         for r in unmapped[:50]:
             logging.warning(f"    {str(r['institution'])!r:<60} {r['images']:>10,} images  {r['mothers']:>8,} mothers")
         if len(unmapped) > 50:
             logging.warning(f"    ... and {len(unmapped) - 50} more")
         print(f"Institution names NOT in the mapping: {len(unmapped)} ({n_img:,} images) - listed in the log")
-    return names
+    return names, unknown_names
 
 
 def test_hospitals(cfg, population):
@@ -211,7 +216,7 @@ def test_hospitals(cfg, population):
     ], engine="streaming")
     all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
 
-    names = _test_hospital_institutions(cfg.test_hospitals, per_institution)
+    names, _ = _test_hospital_institutions(cfg.test_hospitals, per_institution)
     if not names:
         raise ValueError("test_hospitals: no institution name in the image database matches the chosen hospitals")
 
@@ -245,9 +250,12 @@ def hospital_and_random_test_sets(cfg, population):
 
       test set 1: mothers with >= 1 image at a test hospital taken in or after recent_from_year
       test set 2: mothers with >= 1 image at a test hospital, any year (includes test set 1)
-      test set 3, 4, ...: random test sets of the mothers NOT in a hospital test set. Every fraction in
-                  random_test_sets is a fraction of that SAME remainder (e.g. [0.15, 0.15] gives two sets of
-                  equal size, each 15% of the remaining mothers); the sets do not overlap.
+      test set 3, 4, ...: random test sets of the mothers NOT in test set 2 or in the unknown-hospital set.
+                  Every fraction in random_test_sets is a fraction of that SAME remainder (e.g. [0.15, 0.15]
+                  gives two sets of equal size, each 15% of the remaining mothers); the sets do not overlap.
+      last test set (unknown hospitals): mothers NOT in test set 2 with >= 1 image whose institution is
+                  unknown: empty, not in the mapping, or mapped with site: null (e.g. a scanner vendor).
+                  Such an image may come from a held-out hospital, so these mothers are kept out of train.
       train:      all other mothers
 
     cfg (the split config's population block): as for test_hospitals (population_key, tables, imaging_table,
@@ -257,7 +265,8 @@ def hospital_and_random_test_sets(cfg, population):
       random_test_sets: fractions of the random test sets, e.g. [0.15, 0.15] (together at most 1)
       random_seed:      seed of the random draw (same seed + same data = same split)
     Returns ONE table with one row per mother:
-      population_key, split (train | test_hospitals_recent | test_hospitals_older | test_random_1 | ...),
+      population_key, split (train | test_hospitals_recent | test_hospitals_older | test_random_1 | ...
+                             | test_unknown_hospitals),
       test_set_1, test_set_2, ... (True / False: whether the mother belongs to that test set)
     """
     key = cfg.population_key
@@ -280,7 +289,9 @@ def hospital_and_random_test_sets(cfg, population):
     all_mothers |= set(pairs.get_column(key).drop_nulls().to_list())     # mothers with images belong to the population too
 
     # ---- the hospital test sets
-    names = _test_hospital_institutions(cfg.test_hospitals, per_institution)
+    if not cfg.test_hospitals.get("mapping_file"):
+        raise ValueError("hospital_and_random_test_sets: test_hospitals.mapping_file is required (to find unknown sites)")
+    names, unknown_names = _test_hospital_institutions(cfg.test_hospitals, per_institution)
     if not names:
         raise ValueError("hospital_and_random_test_sets: no institution name in the image database matches the chosen hospitals")
     at_hospitals = pairs.filter(pl.col("institution").is_in(list(names)) & pl.col(key).is_not_null())
@@ -292,9 +303,14 @@ def hospital_and_random_test_sets(cfg, population):
     hospital_all = set(at_hospitals.get_column(key).to_list())                                                 # test set 2
     hospital_recent = set(at_hospitals.filter(pl.col("year") >= recent_from_year).get_column(key).to_list())   # test set 1
 
+    is_unknown = pl.col("institution").is_in([n for n in unknown_names if n is not None])
+    if None in unknown_names:
+        is_unknown = is_unknown | pl.col("institution").is_null()
+    unknown_mothers = set(pairs.filter(is_unknown & pl.col(key).is_not_null()).get_column(key).to_list()) - hospital_all
+
     # ---- the random test sets: each a fraction of the SAME remainder, drawn without overlap
     # (one random order of the remaining mothers, cut into consecutive pieces of the requested sizes)
-    remaining = sorted(all_mothers - hospital_all)
+    remaining = sorted(all_mothers - hospital_all - unknown_mothers)
     sizes = [int(len(remaining) * f) for f in fractions]
     order = np.random.default_rng(seed=cfg.random_seed).permutation(len(remaining))
     random_sets, offset = [], 0
@@ -305,10 +321,11 @@ def hospital_and_random_test_sets(cfg, population):
 
     # ---- one row per mother: its group and the test sets it belongs to
     groups = ([("test_hospitals_recent", hospital_recent), ("test_hospitals_older", hospital_all - hospital_recent)]
-              + [(f"test_random_{i + 1}", r) for i, r in enumerate(random_sets)] + [("train", train)])
+              + [(f"test_random_{i + 1}", r) for i, r in enumerate(random_sets)]
+              + [("test_unknown_hospitals", unknown_mothers), ("train", train)])
     assignment = pl.concat([pl.DataFrame({key: sorted(m), "split": [g] * len(m)}, schema={key: pl.String, "split": pl.String})
                             for g, m in groups])
-    test_sets = [hospital_recent, hospital_all] + random_sets
+    test_sets = [hospital_recent, hospital_all] + random_sets + [unknown_mothers]
     assignment = assignment.with_columns([pl.col(key).is_in(list(t)).alias(f"test_set_{i + 1}") for i, t in enumerate(test_sets)])
 
     # ---- checks and report
@@ -319,5 +336,9 @@ def hospital_and_random_test_sets(cfg, population):
     print(f"  mothers left for the random test sets: {len(remaining):,}")
     for i, (fraction, r) in enumerate(zip(fractions, random_sets)):
         print(f"  test set {i + 3} (random {fraction:.0%} of those {len(remaining):,}): {len(r):,}")
+    print(f"  test set {len(test_sets)} (unknown hospitals: an image whose institution is empty, not in the mapping "
+          f"or has site: null): {len(unknown_mothers):,}")
+    unknown_images = per_institution.filter(is_unknown).sort("images", descending=True)
+    logging.info(f"Unknown institutions ({unknown_images.height}, largest first):\n{unknown_images.head(30)}")
     print(f"  train: {len(train):,}")
     return assignment

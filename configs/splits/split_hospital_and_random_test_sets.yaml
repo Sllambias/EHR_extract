@@ -1,18 +1,22 @@
 # @package _global_
 # =====================================================================================
-# Four test sets of MOTHERS in one split (all data of a mother is always in exactly one group):
+# Five test sets of MOTHERS in one split (all data of a mother is always in exactly one group):
 #   test set 1: mothers with >= 1 image at a held-out hospital taken in or after recent_from_year
 #   test set 2: mothers with >= 1 image at a held-out hospital, any year (includes test set 1)
-#   test set 3: random 15% of the mothers not in test set 2
+#   test set 3: random 15% of the mothers not in test set 2 or 5
 #   test set 4: another random 15% of those same mothers (same size as test set 3, no overlap)
+#   test set 5: mothers not in test set 2 with >= 1 image from an UNKNOWN institution (empty, not in the
+#               mapping, or mapped with site: null, e.g. a scanner vendor): it may be a held-out hospital,
+#               so not in train
 #   train:      all other mothers
 #
 # Run:    python EHR_extract/split.py --config-name split_hospital_and_random_test_sets
 # Output: <output_dir>/split_assignment_<date>.csv - one row per mother with
 #           split:      train | test_hospitals_recent | test_hospitals_older | test_random_1 | test_random_2
-#           test_set_1 ... test_set_4: true / false
+#                       | test_unknown_hospitals
+#           test_set_1 ... test_set_5: true / false
 # Use:    in the population config set   paths.split_assignment_csv: <that file>
-#         -> the cohort CSV gets the same columns ("split", test_set_1 ... test_set_4) on every row.
+#         -> the cohort CSV gets the same columns ("split", test_set_1 ... test_set_5) on every row.
 # =====================================================================================
 defaults:
   - /default
@@ -48,7 +52,7 @@ population:
     sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]
     institutions: []
   recent_from_year: 2016                    # test set 1: scans at a held-out hospital from this year on
-  random_test_sets: [0.15, 0.15]            # test sets 3 and 4: each 15% of the mothers not in test set 2
+  random_test_sets: [0.15, 0.15]            # test sets 3 and 4: each 15% of the mothers not in test set 2 or 5
   random_seed: 41290                        # same seed + same data = same split
 
 holdout_frac: 0                             # not used by this split function
