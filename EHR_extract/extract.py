@@ -293,6 +293,9 @@ def main(cfg: DictConfig) -> None:
         population = merge_composed_population_tables(
             population, cfg.population.population_key, cfg.population.composed_tables
         )
+    if cfg.population.get("unique_shared_keys", None) is not None:
+        from EHR_extract.utils.utils import make_shared_keys_unique
+        population = make_shared_keys_unique(population, **cfg.population.unique_shared_keys)
     if cfg.population.deduplication_key is not None:
         population = deduplicate_on_key(population, population_key=cfg.population.deduplication_key)
     population, discards = extract_from_cfg(cfg, population=population)
