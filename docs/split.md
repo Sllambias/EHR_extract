@@ -99,7 +99,9 @@ and `imaging_matching_criteria` **under `population:`** — see
 `test_hospitals` puts every mother with an image at one of `test_hospitals.sites` (looked up in
 [`configs/institution_mapping.yaml`](../configs/institution_mapping.yaml)) in test, with all her data.
 `hospital_and_random_test_sets` writes one `split_assignment_<date>.csv` instead, with a `split` and
-`test_set_*` columns per mother. Pass it to extract.py as `paths.split_assignment_csv`. See
+`test_set_*` columns per mother. Mothers outside the test hospitals with an image at an institution that is
+missing, not in the mapping or has `site: null` get their own test set, so they never go to train. Pass the file
+to extract.py as `paths.split_assignment_csv`. See
 [`configs/splits/split_test_hospitals.yaml`](../configs/splits/split_test_hospitals.yaml) and
 [`configs/splits/split_hospital_and_random_test_sets.yaml`](../configs/splits/split_hospital_and_random_test_sets.yaml).
 

@@ -121,11 +121,13 @@ def kfold(cfg, population):
 
 def normalise_institution(name):
     """Lower case with single spaces, so that spellings in the mapping and the image database match."""
+    if name is None:
+        return ""
     return " ".join(str(name).casefold().split())
 
 
 def find_test_hospital_images(cfg, population):
-    """All mothers in cfg.tables and cfg.imaging_table, and the images taken at one of cfg.test_hospitals.sites."""
+    """All mothers, their images at one of cfg.test_hospitals.sites, and their images at unknown institutions."""
     population = merge_population_tables(cfg.tables, population=population, strict=False)
     images = merge_population_tables([cfg.imaging_table], population=pl.DataFrame(), strict=False)
     mothers = set(population[cfg.population_key].drop_nulls()) | set(images[cfg.population_key].drop_nulls())
@@ -144,19 +146,22 @@ def find_test_hospital_images(cfg, population):
         site_of.get(normalise_institution(name), "not in mapping") for name in institutions["INSTITUTION_NAME"]
     ]
     institutions = institutions.with_columns(SITE=pl.Series(institution_sites, dtype=pl.String))
-    unmapped = institutions.filter(pl.col("SITE") == "not in mapping")
-    if len(unmapped) > 0:
+    unknown_institutions = institutions.filter(pl.col("SITE").is_null() | (pl.col("SITE") == "not in mapping"))
+    if len(unknown_institutions) > 0:
         with pl.Config(tbl_rows=-1):
-            logging.warning(f"Institutions not in {mapping_file}, so not test hospitals:\n{unmapped}")
+            logging.warning(f"Institutions not in {mapping_file} or with site: null:\n{unknown_institutions}")
     test_institutions = institutions.filter(pl.col("SITE").is_in(sites))["INSTITUTION_NAME"]
     if len(test_institutions) == 0:
         raise ValueError(f"No institution in the image database is at the sites {sites}")
-    return mothers, images.filter(pl.col("INSTITUTION_NAME").is_in(test_institutions.implode()))
+    test_images = images.filter(pl.col("INSTITUTION_NAME").is_in(test_institutions.implode()))
+    unknown_names = unknown_institutions["INSTITUTION_NAME"].implode()
+    unknown_images = images.filter(pl.col("INSTITUTION_NAME").is_in(unknown_names, nulls_equal=True))
+    return mothers, test_images, unknown_images
 
 
 def test_hospitals(cfg, population):
     """Mothers with an image at a test hospital or in previous_test_split go to test, all other mothers to train."""
-    mothers, test_images = find_test_hospital_images(cfg, population)
+    mothers, test_images, _ = find_test_hospital_images(cfg, population)
     test_population = set(test_images[cfg.population_key].drop_nulls())
     if cfg.get("previous_test_split") is not None:
         test_population |= set(load_table(cfg.previous_test_split)[cfg.population_key].drop_nulls())
@@ -169,15 +174,16 @@ def test_hospitals(cfg, population):
 
 
 def hospital_and_random_test_sets(cfg, population):
-    """One row per mother with her split and test_set_* columns: test hospitals, random test sets or train."""
+    """One row per mother with her split and test_set_* columns: test hospitals, random, unknown hospitals or train."""
     key = cfg.population_key
     assert sum(cfg.random_test_sets) <= 1, f"random_test_sets add up to more than 1: {cfg.random_test_sets}"
-    mothers, test_images = find_test_hospital_images(cfg, population)
+    mothers, test_images, unknown_images = find_test_hospital_images(cfg, population)
     hospital_all = set(test_images[key].drop_nulls())
     recent_images = test_images.filter(parse_date("STUDY_DATE").dt.year() >= cfg.recent_from_year)
     hospital_recent = set(recent_images[key].drop_nulls())
+    unknown_hospitals = set(unknown_images[key].drop_nulls()) - hospital_all
 
-    remaining = sorted(mothers - hospital_all)
+    remaining = sorted(mothers - hospital_all - unknown_hospitals)
     order = np.random.default_rng(seed=cfg.random_seed).permutation(len(remaining))
     random_sets = []
     start = 0
@@ -189,12 +195,13 @@ def hospital_and_random_test_sets(cfg, population):
     splits = {"test_hospitals_recent": hospital_recent, "test_hospitals_older": hospital_all - hospital_recent}
     for i, random_set in enumerate(random_sets):
         splits[f"test_random_{i + 1}"] = random_set
+    splits["test_unknown_hospitals"] = unknown_hospitals
     splits["train"] = set(remaining).difference(*random_sets)
     rows = []
     for split, split_mothers in splits.items():
         rows += [(mother, split) for mother in sorted(split_mothers)]
     assignment = pl.DataFrame(rows, schema=[key, "split"], orient="row")
-    for i, test_set in enumerate([hospital_recent, hospital_all, *random_sets]):
+    for i, test_set in enumerate([hospital_recent, hospital_all, *random_sets, unknown_hospitals]):
         assignment = assignment.with_columns(pl.col(key).is_in(list(test_set)).alias(f"test_set_{i + 1}"))
     print(assignment["split"].value_counts(sort=True))
     return assignment

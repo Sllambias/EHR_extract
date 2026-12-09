@@ -1,8 +1,10 @@
 # @package _global_
-# One row per mother with her split and test_set_1 ... test_set_4:
+# One row per mother with her split and test_set_1 ... test_set_5:
 #   test_set_1: an image at a test hospital from recent_from_year on
 #   test_set_2: an image at a test hospital, any year
-#   test_set_3, test_set_4: random_test_sets of the remaining mothers, no overlap
+#   test_set_3, test_set_4: random_test_sets of the mothers not in test_set_2 or test_set_5, no overlap
+#   test_set_5: not in test_set_2, and an image at an institution that is empty, not in the mapping or has
+#               site: null. It may be a test hospital, so these mothers are kept out of train.
 #   python EHR_extract/split.py --config-name split_hospital_and_random_test_sets
 # Use the written split_assignment_<date>.csv as paths.split_assignment_csv in a population config.
 defaults:
@@ -36,7 +38,7 @@ population:
     mapping_file: ${oc.env:EHR_EXTRACT_CONFIGS}/institution_mapping.yaml
     sites: [herlev_hospital, nordsjaellands_hospital_hilleroed]
   recent_from_year: 2016
-  random_test_sets: [0.15, 0.15]  # fractions of the mothers not in test_set_2
+  random_test_sets: [0.15, 0.15]  # fractions of the mothers not in test_set_2 or test_set_5
   random_seed: 41290
 
 holdout_frac: 0  # not used
