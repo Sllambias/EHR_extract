@@ -23,7 +23,9 @@ population:
   # Stillbirths in mfr (2009-2018) share one placeholder CPR_BARN; give each a unique ID
   unique_shared_keys:
     key: CPR_BARN
-    by: [CPR_MOR, BIRTHDAY]
+    mother_key: CPR_MOR
+    id_from: [CPR_MOR, BIRTHDAY]
+    min_mothers: 10
     prefix: SB
   tables: 
     - table: ${paths.input_dir_SDS}/mfr.csv
