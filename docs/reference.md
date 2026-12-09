@@ -45,7 +45,7 @@ works on standard conditions only.
 | Function | `args` |
 |---|---|
 | `find_close_births` | `value`, `operator`, `table`, `match_on`, `mom_column`, `birth_id_column`, `delivery_date_column` |
-| `find_duplicated_ids` | `table`, `match_on`, `id_columns` |
+| `find_duplicated_ids` | `table`, `match_on`, `id_columns`, optional `min_count` (default 2), `ignore_null_ids` (default `False`: rows with an empty id column form a group too), `count_distinct_children` (default `False`: counts rows, not distinct `match_on`) |
 | `match_years_with_child_cpr_on_birthdate` | `date_start`, `date_end` (both `"DDMMYYYY"`), `value_table_path`, `value_time_column`, `value_child_cpr_column` |
 | `match_value_with_child_cpr_on_birthdate` | `operator`, `value`, `value_table_path`, `value_column`, `value_time_column`, `value_mother_cpr_column`, `population_mother_cpr_column`, `population_child_cpr_column`, `population_birth_column`, `population_gestational_age_column`, optional `include_days_after_birth` (default 0) |
 | `match_value_with_child_cpr_on_birth_id` | `operator`, `value`, `value_table_path`, `value_column`, `value_table_birth_id_column`, `mapping_table_path`, `mapping_table_birth_id_column`, `mapping_table_child_cpr_column` |
@@ -66,11 +66,22 @@ Rows where `op` gives null (an empty cell) are skipped. A child with no rows nev
 | Function | `args` |
 |---|---|
 | `find_images_within_time_windows` | `scan_date_column`, `image_path_column`, `min_diff_days_scan_to_delivery`, `max_diff_days_scan_to_delivery`, `min_ga_in_days_at_scan`, `max_ga_in_days_at_scan`, optional `population_delivery_date_column` (default `BIRTHDAY`), `population_ga_in_days_at_delivery_column` (default `GA`), `add_columns` (default `False`; `True` keeps the columns `scan_to_delivery` and `ga_at_scan`, in days) |
+| `find_images_before_event` | `sources` (list, see below), optional `keep_same_day` (default `False`), `study_date_column` (default `STUDY_DATE`). Keeps a child's images taken before its earliest placement date. A child with events but no placement date loses all its images; a child without events keeps them all |
+| `find_images_with_min_mother_age_at_scan` | optional `min_age` (default 18), `mother_birthday_column` (default `MOTHER_BIRTHDAY`, e.g. from an `add_column` criterion), `scan_date_column` (default `STUDY_DATE`). Images of mothers with an unknown birth date are kept |
+| `find_images_in_scan_years` | optional `year_from`, `year_to` (both included, `null` = no limit), `scan_date_column` (default `STUDY_DATE`) |
+| `keep_one_row_per_image` | optional `image_path_column` (default `FILE_PATH`). Twins share their mother's images; keeps the row of the child whose ID sorts first |
 | `find_images_with_one_region` | `columns` (list). Drops images where any of the columns holds a list of values, e.g. `[0.01, 0.02]` in `PDX` for a flow image with two regions |
 | `find_images_with_predicted_classes` | `table`, `classes` (list), `class_column`, `image_path_column`, `population_image_path_column` |
 
 Using one of these in `conditional_criteria`, or one of the set-returning functions in
 `imaging_matching_criteria`, will fail — the return types are not interchangeable.
+
+Each `find_images_before_event` source has `table` (a path or a `table1`/`table2` join), `match_on` (its ID
+column), `population_column` (the population column it matches, e.g. `CPR_MOR` or `CPR_BARN`), `code_column`,
+`operator` (`in` or `startswith_any`), `codes` (a list), and optional `date_column`, `date_is_placement`
+(default `True`) and `time_window` (`min_date`/`max_date` as in `time_conditionals`). A source matched on
+another column than `population_key` needs a `time_window`, so that a mother's event only counts for the
+pregnancy it falls in. Events without a readable date count for every pregnancy they match.
 
 ### Not called directly
 

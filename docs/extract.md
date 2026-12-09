@@ -298,6 +298,8 @@ The train/test split assigns rows by `population.split_key` against the IDs in `
 subject ends up in both, it is removed from **test** and a warning is logged
 ([extract.py:269-274](../EHR_extract/extract.py#L269-L274)).
 `paths.exclude_train_subjects_not_in_csv`, if set, further restricts train to IDs in that CSV.
+`paths.split_assignment_csv`, if set, adds the `split` and `test_set_*` columns of a
+[split.py](split.md#mode-4--custom-split-functions) assignment to every row, matched on `population.split_key`.
 
 The discards JSON records, per criterion, the criterion as written, `n_discards`, the population
 before and after, and the discarded IDs — so a cohort's funnel is auditable:

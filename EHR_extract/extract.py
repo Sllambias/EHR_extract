@@ -6,20 +6,19 @@ from dotenv import load_dotenv
 from EHR_extract.utils.custom_find_functions import (
     find_close_births,
     find_duplicated_ids,
+    find_images_before_event,
+    find_images_in_scan_years,
+    find_images_with_min_mother_age_at_scan,
     find_images_with_one_region,
     find_images_with_predicted_classes,
     find_images_within_time_windows,
+    keep_one_row_per_image,
     match_images_with_child,
     match_value_with_child_cpr_on_birth_id,
     match_value_with_child_cpr_on_birthdate,
     match_value_with_child_cpr_on_lpr_id_to_mom_cpr_to_birthdate,
     match_years_with_child_cpr_on_birthdate,
     merge_population_on,
-    find_images_before_event,
-    find_images_with_min_mother_age_at_scan,
-    find_images_in_scan_years,
-    keep_one_row_per_image,
-    add_label_by_ga_at_birth,
 )
 from EHR_extract.utils.paths import get_config_path
 from EHR_extract.utils.utils import (
@@ -60,7 +59,6 @@ custom_functions = {
     "find_images_with_min_mother_age_at_scan": find_images_with_min_mother_age_at_scan,
     "find_images_in_scan_years": find_images_in_scan_years,
     "keep_one_row_per_image": keep_one_row_per_image,
-    "add_label_by_ga_at_birth": add_label_by_ga_at_birth,
 }
 
 
@@ -195,16 +193,7 @@ def extract_from_cfg(cfg, population):
             population=population,
         )
         n_children_after = population[cfg.population.population_key].n_unique()
-        all_discards.append(
-            [
-                "match_images_with_child",
-                "N/A",
-                n_children_before - n_children_after,
-                n_children_before,
-                {"children_after": n_children_after,
-                 "images_after": population[cfg.population.file_path_key].n_unique()},
-            ]
-        )
+        all_discards.append(["match_images_with_child", "N/A", n_children_before - n_children_after, n_children_before])
         logging.info(
             f"After matching images with patients: \n"
             f"Valid image+patient matches: {len(population)} with "
@@ -227,8 +216,6 @@ def extract_from_cfg(cfg, population):
                 discard_stats["discards"],
                 discard_stats["n_discards"],
                 discard_stats["n_population_before_discard"],
-                {"children_after": population[cfg.population.population_key].n_unique(),
-                 "images_after": population[cfg.population.file_path_key].n_unique()},
             ]
         )
         logging.info(
@@ -249,22 +236,12 @@ def make_train_test_split(holdout_csv_path, population, split_key):
 
 
 def add_split_assignment(split_assignment_csv, population, split_key):
-    """Add the split columns ("split", test_set_1, test_set_2, ...) of a split assignment file to the population,
-    matched on split_key. Individuals not in the file get split = "not_in_split" (and False in the test-set
-    columns) and are counted in the log."""
-    assignment = pl.read_csv(split_assignment_csv, infer_schema_length=0)
-    test_set_columns = [c for c in assignment.columns if c.startswith("test_set_")]
-    assignment = assignment.with_columns([(pl.col(c) == "true") for c in test_set_columns])
-    population = population.with_columns(pl.col(split_key).cast(pl.String))
+    """Add the split and test_set_* columns of a split.py assignment. IDs not in it get split "not_in_split"."""
+    assignment = load_table(split_assignment_csv)
+    test_set_columns = [column for column in assignment.columns if column.startswith("test_set_")]
     population = population.join(assignment, on=split_key, how="left")
-    population = population.with_columns(pl.col("split").fill_null("not_in_split"),
-                                         *[pl.col(c).fill_null(False) for c in test_set_columns])
-    missing = population.filter(pl.col("split") == "not_in_split").get_column(split_key).n_unique()
-    if missing:
-        logging.warning(f"{missing} {split_key} values are not in the split assignment {split_assignment_csv}: "
-                        f'split = "not_in_split". Was the split made on another data pull?')
-    counts = population.group_by("split").agg(pl.col(split_key).n_unique().alias("ids"), pl.len().alias("rows")).sort("split")
-    logging.info(f"Split assignment added:\n{counts}")
+    population = population.with_columns(pl.col("split").fill_null("not_in_split"), pl.col(test_set_columns).fill_null(False))
+    logging.info(f"Rows per split:\n{population['split'].value_counts(sort=True)}")
     return population
 
 
@@ -308,13 +285,9 @@ def main(cfg: DictConfig) -> None:
             "n_population_post_discard": discards[i][3] - discards[i][2],
             "discards": discards[i][1],
         }
-        if len(discards[i]) > 4:  # image steps: children and images left after the step
-            d[i].update(discards[i][4])
 
     discards_file_path.write_text(json.dumps(d, indent=4))
 
-    # split assignment (from split.py, e.g. hospital_and_random_test_sets): adds the columns "split" and
-    # test_set_1, test_set_2, ... to every row, matched on split_key (the mother)
     if cfg.paths.get("split_assignment_csv", None) is not None:
         population = add_split_assignment(cfg.paths.split_assignment_csv, population, cfg.population.split_key)
 
