@@ -1,0 +1,202 @@
+# @package _global_
+# Template: a population with images, labels and a hospital-based split. Copy it and replace every <...>.
+#   python EHR_extract/extract.py --config-name <your_name>
+# GA is in days. The functions are described in docs/reference.md.
+defaults:
+  - /default
+  - _self_
+
+paths:
+  input_dir: <folder with the register tables>
+  output_dir: <output folder>/${hydra:job.config_name}
+  population_save_path: <output folder>/${hydra:job.config_name}_population
+  discards_save_path: <output folder>/${hydra:job.config_name}_discards
+  holdout_csv:  # or a test_split_*.csv from split_test_hospitals
+  split_assignment_csv: <split folder>/split_hospital_and_random_test_sets/split_assignment_<date>.csv
+  imaging_table: <path to the image database CSV>
+  img_sequence_predictions: <path to the image class predictions CSV>
+
+strict: True
+
+population:
+  population_key: CPR_BARN
+  split_key: CPR_MOR
+  file_path_key: FILE_PATH
+  deduplication_key: CPR_BARN
+  tables:
+    - table: ${paths.input_dir}/<birth_register_1>.csv
+      columns:
+        CPR_BARN: <child id column>
+        CPR_MOR: <mother id column>
+        GA: <GA at birth in days>
+        BIRTHDAY: <birth date column>
+    - table: ${paths.input_dir}/<birth_register_2>.csv
+      columns:
+        CPR_BARN: <child id column>
+        CPR_MOR: <mother id column>
+        GA: <GA at birth in days>
+        BIRTHDAY: <birth date column>
+
+conditional_criteria:
+  - action: exclude
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: CPR_BARN
+        operator: "in"
+        value: ["<placeholder id>"]
+
+  - action: exclude
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: GA
+        operator: "missing"
+        value:
+
+  # From birth_register_2, else from the person register through the mother's ID.
+  - action: add_column
+    name: MOTHER_BIRTHDAY
+    conditions:
+      - standard:
+        table: ${paths.input_dir}/<birth_register_2>.csv
+        match_on: <child id column>
+        retrieve: <mother's birth date column>
+      - standard: or
+        table:
+          table1: ${paths.input_dir}/<birth_register_1>.csv
+          table2: ${paths.input_dir}/<person_register>.csv
+          left_on: <mother id column in birth_register_1>
+          right_on: <person id column in person_register>
+        match_on: <child id column in birth_register_1>
+        retrieve: <birth date column in person_register>
+
+  - action: add_column
+    name: MOTHER_AGE
+    conditions:
+      - standard:
+        table: ${paths.input_dir}/<birth_register_2>.csv
+        match_on: <child id column>
+        retrieve: <mother's age at birth column>
+      - standard: or
+        table: ${paths.input_dir}/<birth_register_1>.csv
+        match_on: <child id column>
+        retrieve: <mother's age at birth column>
+
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: MOTHER_AGE
+        operator: ">="
+        value: 18
+
+  # Triplets or more.
+  - action: exclude
+    conditions:
+      - custom:
+        function: find_duplicated_ids
+        args:
+          table: ${paths.input_dir}/<birth_register_2>.csv
+          match_on: <child id column>
+          id_columns: [<birth id column>, <mother id column>]
+          min_count: 3
+          ignore_null_ids: true
+          count_distinct_children: true
+
+  # True when born before 32+0.
+  - action: add_column
+    name: label
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: GA
+        operator: "<"
+        value: 224
+
+time_conditionals:
+  pregnancy:
+    min_date: {date_col: BIRTHDAY, subtract_days_col: GA, offset_days: 0}
+    max_date: {date_col: BIRTHDAY}
+
+imaging_table:
+  table: ${paths.imaging_table}
+  columns:
+    CPR_MOR: <mother id column in the image database>
+    FILE_PATH: <file path column>
+    STUDY_DATE: <study date column (yyyymmdd)>
+
+imaging_matching_criteria:
+  - function: find_images_within_time_windows
+    args:
+      scan_date_column: STUDY_DATE
+      image_path_column: ${population.file_path_key}
+      min_diff_days_scan_to_delivery: 0
+      max_diff_days_scan_to_delivery: 210
+      min_ga_in_days_at_scan: 111
+      max_ga_in_days_at_scan: 224
+
+  - function: find_images_before_event
+    args:
+      keep_same_day: false
+      sources:
+        - table:
+            table1: ${paths.input_dir}/<hospital_procedures>.csv
+            table2: ${paths.input_dir}/<admissions>.csv
+            left_on: <record id column>
+            right_on: <record id column>
+          match_on: <person id column>
+          population_column: CPR_MOR
+          time_window: ${time_conditionals.pregnancy}
+          code_column: <code column>
+          operator: in
+          codes: [<code 1>, <code 2>]
+          date_column: <procedure date column>
+        - table:
+            table1: ${paths.input_dir}/<hospital_procedures>.csv
+            table2: ${paths.input_dir}/<admissions>.csv
+            left_on: <record id column>
+            right_on: <record id column>
+          match_on: <person id column>
+          population_column: CPR_MOR
+          time_window: ${time_conditionals.pregnancy}
+          code_column: <code column>
+          operator: in
+          codes: [<removal code>]
+          date_column: <admission date column>
+          date_is_placement: false
+        - table:
+            table1: ${paths.input_dir}/<birth_linked_procedures>.csv
+            table2: ${paths.input_dir}/<birth_register_2>.csv
+            left_on: <birth id column>
+            right_on: <birth id column>
+          match_on: <child id column>
+          population_column: CPR_BARN
+          code_column: <code column>
+          operator: in
+          codes: [<code 1>]
+
+  - function: find_images_with_predicted_classes
+    args:
+      table: ${paths.img_sequence_predictions}
+      classes: [1]
+      image_path_column: <path column in the predictions file>
+      class_column: <class column in the predictions file>
+      population_image_path_column: ${population.file_path_key}
+
+  - function: find_images_with_min_mother_age_at_scan
+    args:
+      min_age: 18
+
+  - function: find_images_in_scan_years
+    args:
+      year_from: null
+      year_to: null
+
+  - function: keep_one_row_per_image
+    args:
+      image_path_column: ${population.file_path_key}
