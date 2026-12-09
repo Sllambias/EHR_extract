@@ -32,7 +32,7 @@ population — i.e. "present in this table at all".
 
 ## Custom functions for extract.py
 
-Registered at [extract.py:40-51](../EHR_extract/extract.py#L40-L51). `population` and
+Registered at [extract.py:44-56](../EHR_extract/extract.py#L44-L56). `population` and
 `population_key_column` are injected by the script — never put them in `args`.
 
 Where each is legal depends on what it returns.
@@ -71,7 +71,7 @@ Rows where `op` gives null (an empty cell) are skipped. A child with no rows nev
 | `find_images_in_scan_years` | optional `year_from`, `year_to` (both included, `null` = no limit), `scan_date_column` (default `STUDY_DATE`) |
 | `keep_one_row_per_image` | optional `image_path_column` (default `FILE_PATH`). Twins share their mother's images; keeps the row of the child whose ID sorts first |
 | `find_images_with_one_region` | `columns` (list). Drops images where any of the columns holds a list of values, e.g. `[0.01, 0.02]` in `PDX` for a flow image with two regions |
-| `find_images_with_predicted_classes` | `table`, `classes` (list), `class_column`, `image_path_column`, `population_image_path_column` |
+| `find_images_with_predicted_classes` | `table`, `image_path_column`, `population_image_path_column`, and one or both of: `class_column` with `classes` (list), keeping images whose class is in `classes`; `confidence_column` with `confidence_threshold`, keeping images whose value is above the threshold (empty or non-numeric values do not pass) |
 
 Using one of these in `conditional_criteria`, or one of the set-returning functions in
 `imaging_matching_criteria`, will fail — the return types are not interchangeable.

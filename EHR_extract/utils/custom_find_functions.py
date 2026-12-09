@@ -150,9 +150,7 @@ def match_value_with_child_cpr_on_birth_id(
         joined = joined.filter(pl.col("positive").any().over(mapping_table_child_cpr_column))
     elif operator[1] == "all":
         joined = joined.filter(pl.col("positive").all().over(mapping_table_child_cpr_column))
-    population = population.filter(
-        pl.col(population_key_column).rechunk().is_in(set(joined[mapping_table_child_cpr_column]))
-    )
+    population = population.filter(pl.col(population_key_column).rechunk().is_in(set(joined[mapping_table_child_cpr_column])))
     matches = set(population[population_key_column].unique())
 
     return matches
@@ -255,9 +253,13 @@ def match_images_with_child(
             pl.col(birthday_key) - pl.duration(days=pl.col(ga_key)), pl.col(birthday_key)
         )
     )
-
+    logging.info(
+        f"Valid images: {len(table)} with moms: {len(table[mom_key].unique())} before filtering for image_during_pregnancy  \n"
+    )
     table = table.filter(pl.col("image_during_pregnancy"))
-    logging.info(f"Valid images: {len(table)} after matching image + EHR matching.  \n")
+    logging.info(
+        f"Valid images: {len(table)} with moms: {len(table[mom_key].unique())} after matching image + EHR matching.  \n"
+    )
     return table
 
 
@@ -335,21 +337,33 @@ def find_images_with_one_region(columns, population, population_key_column):
 
 def find_images_with_predicted_classes(
     table,
-    classes,
-    class_column,
     image_path_column,
     population,
     population_image_path_column,
     population_key_column,
+    classes=None,
+    class_column=None,
+    confidence_column=None,
+    confidence_threshold=None,
 ):
+    """Keep images whose class_column is in classes and whose confidence_column is above confidence_threshold, if given."""
     discard_stats = {"n_population_before_discard": len(population)}
 
     table_path = table
-    table = load_table(table, columns=[class_column, image_path_column])
+    table = load_table(table, columns=[image_path_column, class_column, confidence_column])
     logging.debug(f"Table rows total: {len(table)} for table: {table_path}")
 
-    matched_paths = table.filter(pl.col(class_column).is_in(classes))[image_path_column]
-    logging.debug(f"Table rows matching predicted classes: {len(matched_paths)}")
+    if class_column is not None:
+        table = table.filter(pl.col(class_column).is_in(classes))
+        logging.debug(f"Table rows matching predicted classes: {len(table)}")
+
+    if confidence_column is not None:
+        if confidence_threshold is None:
+            raise ValueError("confidence_column needs confidence_threshold")
+        table = table.filter(pl.col(confidence_column).cast(pl.Float64, strict=False) > confidence_threshold)
+        logging.debug(f"Table rows with {confidence_column} above {confidence_threshold}: {len(table)}")
+
+    matched_paths = table[image_path_column]
 
     population = population.filter(pl.col(population_image_path_column).rechunk().is_in(matched_paths.implode()))
     logging.debug(f"Table rows matching population: {len(population)}")
