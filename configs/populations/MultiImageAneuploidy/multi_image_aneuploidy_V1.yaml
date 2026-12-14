@@ -82,23 +82,6 @@ conditional_criteria:
         column: multi_fetus_pregnancy
         operator: is_true
         value:
-  # # Keep births between 154 and 258 days of gestation.
-  # - action: include
-  #   conditions:
-  #     - standard: and
-  #       table: population    # "population" = the table built above; otherwise a path
-  #       match_on: CPR_BARN
-  #       column: GA
-  #       operator: between    # inclusive; casts the column to float
-  #       value: [72, 102] # 11+0 to 13+6 with 5 days slack on each side
-  # Add each child's birth weight as a column; empty where nyfoedte.csv has none.
-  # - action: add_column
-  #   name: birth_weight
-  #   conditions:
-  #     - standard:
-  #       table: ${paths.input_dir_SDS}/nyfoedte.csv
-  #       match_on: CPRnummer_Barn
-  #       retrieve: Vaegt_Barn  # without retrieve, the column is True/False for whether the ID matched
 
 imaging_table:
   table: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
