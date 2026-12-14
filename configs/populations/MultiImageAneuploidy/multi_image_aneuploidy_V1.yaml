@@ -12,7 +12,7 @@ paths:
   population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
   discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
   input_dir_img_db: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/tables/database_snapshots
-  img_sequence_predictions: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/tables/img_type.csv
+  img_sequence_predictions: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_output.csv
   # Set to a test_split_*.csv to also write _train.csv / _test.csv. null = only _train_and_test.csv.
   holdout_csv: null
 
@@ -48,11 +48,31 @@ conditional_criteria:
     name: multi_fetus_pregnancy
     conditions:
       - standard:            # `standard: null` = first condition of the group
-        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        table: ${paths.input_dir_SDS}/mfr.csv
         match_on: CPRnummer_Barn
         column: FLERFOLDSGRAVIDITET
         operator: not missing    # if it has a code then the indicator is true
         value:
+      - standard: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPR_BARN
+        column: DiagnoseKode
+        operator: startswith_any
+        value: [DO30, DO31, DO430C] # Last code is the whole code, but is rare so it should not be expensive to run
+      - standard: and
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPR_BARN
+        column: SenereAfkraeftet
+        operator: "!="
+        value: "Ja"
   # Exclude pregnancies with multiple fetuses.
   - action: exclude
     conditions:
@@ -81,7 +101,7 @@ conditional_criteria:
   #       retrieve: Vaegt_Barn  # without retrieve, the column is True/False for whether the ID matched
 
 imaging_table:
-  table: ${paths.input_dir_img_db}/all_images_2026-05-29.csv
+  table: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
   columns:
     CPR_MOR: phair_hash    # must match the population's maternal ID column
     FILE_PATH: file_path
@@ -100,11 +120,11 @@ imaging_matching_criteria:
       max_diff_days_scan_to_delivery: 210
       min_ga_in_days_at_scan: 72 
       max_ga_in_days_at_scan: 102
-  # Keep only images a classifier labelled as class 1.
+  # Keep only images a classifier labelled as first-trimester images.
   - function: find_images_with_predicted_classes
     args:
       table: ${paths.img_sequence_predictions}
-      classes: [1]
+      classes: [0, 1, 2, 3, 4, 5, 7, 8, 9]
       image_path_column: file_path
-      class_column: is_cervix
+      class_column: max_pred
       population_image_path_column: ${population.file_path_key}
