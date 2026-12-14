@@ -8,9 +8,11 @@ from EHR_extract.utils.utils import (
     filter_numeric_rows,
     get_python_operator,
     load_table,
+    parse_date,
     select_present,
     take_latest_row,
 )
+from omegaconf import ListConfig
 
 
 def match_value_on_birthdate(
@@ -242,9 +244,12 @@ def match_images_with_child(
     table = table.select(list(table_cfg.columns.values()))
     table = table.rename({v: k for k, v in table_cfg.columns.items()})
     table = table.join(population, left_on=mom_key, right_on=mom_key)
-    table = table.with_columns(pl.col(birthday_key).str.to_datetime())
+    table = table.with_columns(pl.col(birthday_key).cast(pl.String).str.to_datetime())
+    n_rows = len(table)
+    table = table.filter(pl.col(study_date_key).cast(pl.String).str.strip_chars().fill_null("") != "")
+    logging.info(f"Images without a study date removed: {n_rows - len(table)}")
     table = table.with_columns(pl.col(study_date_key).cast(pl.String).str.to_date("%Y%m%d"))
-    table = table.with_columns(pl.col(ga_key).str.to_integer(strict=False))
+    table = table.with_columns(pl.col(ga_key).cast(pl.Float64, strict=False).cast(pl.Int64))
     table = table.unique()
     table = table.with_columns(
         image_during_pregnancy=pl.col(study_date_key).is_between(
@@ -376,6 +381,68 @@ def find_images_with_predicted_classes(
     return population, discard_stats
 
 
+def find_event_dates(
+    population,
+    population_key_column,
+    table,
+    match_on,
+    population_column,
+    code_column,
+    operator,
+    codes,
+    date_column=None,
+    date_is_placement=True,
+    time_window=None,
+):
+    """Events of the population's children in table, with their date and whether it is a placement date."""
+    assert operator in ["in", "startswith_any"], f"{table}: operator must be in or startswith_any"
+    assert isinstance(codes, (list, ListConfig)), f"{table}: codes must be a list"
+    assert time_window is not None or population_column == population_key_column, (
+        f"{table}: matching on {population_column} needs a time_window"
+    )
+    events = load_table(table, columns=[match_on, code_column, date_column])
+    events = events.filter(get_python_operator(operator)(pl.col(code_column), list(codes)))
+    children = population.unique(population_key_column)
+    events = events.join(children, left_on=match_on, right_on=population_column, coalesce=False)
+    if date_column is None:
+        events = events.with_columns(EVENT_DATE=pl.lit(None, pl.Date))
+    else:
+        events = events.with_columns(EVENT_DATE=parse_date(date_column))
+    if time_window is not None:
+        min_date = date_bound_expr(**time_window["min_date"])
+        max_date = date_bound_expr(**time_window["max_date"])
+        events = events.filter(pl.col("EVENT_DATE").is_null() | pl.col("EVENT_DATE").is_between(min_date, max_date))
+    is_placement = date_is_placement and date_column is not None
+    return events.select(population_key_column, "EVENT_DATE", IS_PLACEMENT=pl.lit(is_placement))
+
+
+def find_images_before_event(sources, population, population_key_column, keep_same_day=False, study_date_column="STUDY_DATE"):
+    """Keep images taken before the child's earliest placement event. Children with only undated events lose all images."""
+    discard_stats = {"n_population_before_discard": len(population)}
+    events = pl.concat([find_event_dates(population, population_key_column, **source) for source in sources])
+    first_events = events.group_by(population_key_column).agg(
+        FIRST_EVENT=pl.col("EVENT_DATE").filter(pl.col("IS_PLACEMENT")).min()
+    )
+    population = population.join(first_events, on=population_key_column, how="left")
+    if keep_same_day:
+        before_event = pl.col(study_date_column) <= pl.col("FIRST_EVENT")
+    else:
+        before_event = pl.col(study_date_column) < pl.col("FIRST_EVENT")
+    no_event = ~pl.col(population_key_column).is_in(first_events[population_key_column].implode())
+    population = population.filter(no_event | before_event.fill_null(False)).drop("FIRST_EVENT")
+    discard_stats.update(
+        {
+            "criteria": "find_images_before_event",
+            "discards": {
+                "children_with_event": len(first_events),
+                "children_without_dated_placement": first_events["FIRST_EVENT"].null_count(),
+            },
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats
+
+
 def find_close_births(
     value,
     operator,
@@ -387,7 +454,6 @@ def find_close_births(
     population,
     population_key_column,
 ):
-    # Sort by mother and birth date
     population = set(population.get_column(population_key_column))
     py_operator = get_python_operator(operator)
     table_path = table
@@ -397,14 +463,12 @@ def find_close_births(
     table = table.with_columns(pl.col(delivery_date_column).str.to_date())
     table = table.sort([mom_column, delivery_date_column])
 
-    # Calculate difference between consecutive births for each mother
     table = table.with_columns(
         diff=pl.col(delivery_date_column).diff().over(mom_column),
         prev_child_ID=pl.col(match_on).shift(1).over(mom_column),
         prev_child_birth_ID=pl.col(birth_id_column).shift(1).over(mom_column),
     )
     # Filter to find children with siblings born less than 40 weeks apart
-    # 40 weeks = 280 days
     close_siblings = table.filter(
         (py_operator(pl.col("diff").dt.total_days(), value)) & (pl.col(birth_id_column) != pl.col("prev_child_birth_ID"))
     )
@@ -415,12 +479,27 @@ def find_close_births(
     return siblings_to_exclude
 
 
-def find_duplicated_ids(table, match_on, id_columns, population, population_key_column):
+def find_duplicated_ids(
+    table,
+    match_on,
+    id_columns,
+    population,
+    population_key_column,
+    min_count=2,
+    ignore_null_ids=False,
+    count_distinct_children=False,
+):
+    """IDs whose id_columns group has at least min_count rows, or distinct IDs with count_distinct_children."""
     population = set(population.get_column(population_key_column))
     table_path = table
     table = load_table(table, columns=[match_on, id_columns])
     logging.debug(f"Table rows total: {len(table)} for table: {table_path}")
-    duplicated_ids = table.filter(table[id_columns].is_duplicated())
+    id_columns = [id_columns] if isinstance(id_columns, str) else list(id_columns)
+    if ignore_null_ids:
+        table = table.drop_nulls(id_columns)
+    if count_distinct_children:
+        table = table.unique([match_on, *id_columns])
+    duplicated_ids = table.filter(pl.len().over(id_columns) >= min_count)
     duplicated_ids = duplicated_ids.filter(pl.col(match_on).rechunk().is_in(population))
     logging.debug(
         f"Table rows / unique IDs matching population IDs: {len(table)} / {table[match_on].n_unique()} \
@@ -475,6 +554,14 @@ def find_GA_at_date(table, birth_date_col, GA_days_col, study_date_col, GA_at_da
     return table
 
 
+def age_in_years(birth_date, date):
+    """Whole years from birth_date to date."""
+    had_birthday = (date.dt.month() > birth_date.dt.month()) | (
+        (date.dt.month() == birth_date.dt.month()) & (date.dt.day() >= birth_date.dt.day())
+    )
+    return date.dt.year() - birth_date.dt.year() - (~had_birthday).cast(pl.Int64)
+
+
 def find_maternal_age(
     table,
     m_table_path,
@@ -496,12 +583,7 @@ def find_maternal_age(
     # Normalize both to `Date` (accept "YYYY-MM-DD" or "YYYY-MM-DD HH:MM:SS"; drop time).
     baby_d = convert_to_date(baby_birth_date_col)
     mom_d = convert_to_date(maternal_birth_date_col)
-
-    years = baby_d.dt.year() - mom_d.dt.year()
-    had_birthday = (baby_d.dt.month() > mom_d.dt.month()) | (
-        (baby_d.dt.month() == mom_d.dt.month()) & (baby_d.dt.day() >= mom_d.dt.day())
-    )
-    merged = merged.with_columns((years - (~had_birthday).cast(pl.Int64)).cast(pl.Int64, strict=False).alias(maternal_age_col))
+    merged = merged.with_columns(age_in_years(mom_d, baby_d).cast(pl.Int64, strict=False).alias(maternal_age_col))
     # Keep only original columns + the newly created age column.
     return merged.select(base_cols + [maternal_age_col])
 
@@ -786,3 +868,62 @@ def extract_latest_value(
                 fb_col
             )
     return main_table
+
+
+def find_images_with_min_mother_age_at_scan(
+    population,
+    population_key_column,
+    min_age=18,
+    mother_birthday_column="MOTHER_BIRTHDAY",
+    scan_date_column="STUDY_DATE",
+):
+    """Remove images taken before the mother was min_age. Images of mothers with an unknown birth date are kept."""
+    discard_stats = {"n_population_before_discard": len(population)}
+    birthday = parse_date(mother_birthday_column)
+    unreadable = population.filter(pl.col(mother_birthday_column).is_not_null() & birthday.is_null())
+    if len(unreadable) > 0:
+        examples = unreadable[mother_birthday_column].unique().head(5).to_list()
+        logging.warning(f"{len(unreadable)} rows have a {mother_birthday_column} that is not a date, e.g. {examples}")
+    age_at_scan = age_in_years(birthday, pl.col(scan_date_column))
+    population = population.filter(birthday.is_null() | (age_at_scan >= min_age))
+    discard_stats.update(
+        {
+            "criteria": "find_images_with_min_mother_age_at_scan",
+            "discards": "N/A",
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats
+
+
+def find_images_in_scan_years(population, population_key_column, year_from=None, year_to=None, scan_date_column="STUDY_DATE"):
+    """Keep images with a scan year from year_from to year_to, both included. None is no limit."""
+    discard_stats = {"n_population_before_discard": len(population)}
+    year = pl.col(scan_date_column).dt.year()
+    if year_from is not None:
+        population = population.filter(year >= year_from)
+    if year_to is not None:
+        population = population.filter(year <= year_to)
+    discard_stats.update(
+        {
+            "criteria": "find_images_in_scan_years",
+            "discards": "N/A",
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats
+
+
+def keep_one_row_per_image(population, population_key_column, image_path_column="FILE_PATH"):
+    """Keep one row per image, the one of the child whose ID sorts first, e.g. for twins."""
+    discard_stats = {"n_population_before_discard": len(population)}
+    population = population.sort([image_path_column, population_key_column])
+    population = population.unique(subset=image_path_column, keep="first", maintain_order=True)
+    discard_stats.update(
+        {
+            "criteria": "keep_one_row_per_image",
+            "discards": "N/A",
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats

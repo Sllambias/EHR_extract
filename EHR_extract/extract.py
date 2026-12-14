@@ -6,9 +6,13 @@ from dotenv import load_dotenv
 from EHR_extract.utils.custom_find_functions import (
     find_close_births,
     find_duplicated_ids,
+    find_images_before_event,
+    find_images_in_scan_years,
+    find_images_with_min_mother_age_at_scan,
     find_images_with_one_region,
     find_images_with_predicted_classes,
     find_images_within_time_windows,
+    keep_one_row_per_image,
     match_images_with_child,
     match_value_with_child_cpr_on_birth_id,
     match_value_with_child_cpr_on_birthdate,
@@ -53,6 +57,10 @@ custom_functions = {
     "match_value_with_child_cpr_on_lpr_id_to_mom_cpr_to_birthdate": match_value_with_child_cpr_on_lpr_id_to_mom_cpr_to_birthdate,
     "match_years_with_child_cpr_on_birthdate": match_years_with_child_cpr_on_birthdate,
     "merge_population_on": merge_population_on,
+    "find_images_before_event": find_images_before_event,
+    "find_images_with_min_mother_age_at_scan": find_images_with_min_mother_age_at_scan,
+    "find_images_in_scan_years": find_images_in_scan_years,
+    "keep_one_row_per_image": keep_one_row_per_image,
 }
 
 
@@ -214,10 +222,13 @@ def extract_from_cfg(cfg, population):
 
     logging.info("\n ### Applying imaging matching criteria ### \n")
     if "imaging_table" in cfg.keys():
+        n_children_before = len(population)
         population = match_images_with_child(
             table_cfg=cfg.imaging_table,
             population=population,
         )
+        n_children_after = population[cfg.population.population_key].n_unique()
+        all_discards.append(["match_images_with_child", "N/A", n_children_before - n_children_after, n_children_before])
         logging.info(
             f"After matching images with patients: \n"
             f"Valid image+patient matches: {len(population)} with "
@@ -257,6 +268,16 @@ def make_train_test_split(holdout_csv_path, population, split_key):
     train = population.filter(~pl.col(split_key).rechunk().is_in(holdout))
     test = population.filter(pl.col(split_key).rechunk().is_in(holdout))
     return train, test
+
+
+def add_split_assignment(split_assignment_csv, population, split_key):
+    """Add the split and test_set_* columns of a split.py assignment. IDs not in it get split "not_in_split"."""
+    assignment = load_table(split_assignment_csv)
+    test_set_columns = [column for column in assignment.columns if column.startswith("test_set_")]
+    population = population.join(assignment, on=split_key, how="left")
+    population = population.with_columns(pl.col("split").fill_null("not_in_split"), pl.col(test_set_columns).fill_null(False))
+    logging.info(f"Rows per split:\n{population['split'].value_counts(sort=True)}")
+    return population
 
 
 def write_population(population, cfg, suffix):
@@ -301,6 +322,9 @@ def main(cfg: DictConfig) -> None:
         }
 
     discards_file_path.write_text(json.dumps(d, indent=4))
+
+    if cfg.paths.get("split_assignment_csv", None) is not None:
+        population = add_split_assignment(cfg.paths.split_assignment_csv, population, cfg.population.split_key)
 
     write_population(population, cfg, "_train_and_test")
 

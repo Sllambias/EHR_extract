@@ -256,6 +256,16 @@ def convert_to_date(
     return pl.coalesce([typed, parsed_date, parsed_dt_as_date, parsed_iso_dt, parsed_iso_dt_frac])
 
 
+def parse_date(name):
+    """Text or date column as a Date. Reads 2019-03-01, 2019-03-01 10:00:00, 20190301 and 01MAR2019."""
+    s = pl.col(name).cast(pl.String).str.strip_chars()
+    return pl.coalesce(
+        s.str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False),
+        s.str.to_date("%Y%m%d", strict=False),
+        s.str.to_date("%d%b%Y", strict=False),
+    )
+
+
 def convert_to_datetime(
     name: str,
     datetime_format: str = "%Y-%m-%d %H:%M:%S",
