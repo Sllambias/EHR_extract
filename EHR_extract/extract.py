@@ -2,6 +2,7 @@ import hydra
 import json
 import logging
 import polars as pl
+import sys
 from dotenv import load_dotenv
 from EHR_extract.utils.custom_find_functions import (
     find_close_births,
@@ -28,6 +29,7 @@ from EHR_extract.utils.utils import (
     convert_to_date,
     date_bound_expr,
     deduplicate_on_key,
+    drop_yaml_from_config_name,
     filter_numeric_rows,
     format_criterion,
     format_dates,
@@ -349,4 +351,5 @@ def main(cfg: DictConfig) -> None:
 
 
 if __name__ == "__main__":
+    sys.argv = drop_yaml_from_config_name(sys.argv)
     main()

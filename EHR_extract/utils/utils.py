@@ -365,6 +365,17 @@ def format_criterion(criterion):
     return output
 
 
+def drop_yaml_from_config_name(argv):
+    """Turn --config-name X.yaml into --config-name X, as output paths are built from the config name."""
+    flags = ["--config-name", "-cn"]
+    args = []
+    for previous, arg in zip([None, *argv], argv):
+        if previous in flags or arg.split("=")[0] in flags:
+            arg = arg.removesuffix(".yaml")
+        args.append(arg)
+    return args
+
+
 class RecursiveSearchpathPlugin(SearchPathPlugin):
     def manipulate_search_path(self, search_path: ConfigSearchPath) -> None:
         for root, dirs, files in os.walk(get_config_path()):

@@ -1,6 +1,6 @@
 """Put N random images from a population CSV in a PDF, one image per page.
 
-python EHR_extract/images_to_pdf.py <population>_train_and_test.csv images.pdf --n 20 --one-per CPR_MOR
+python EHR_extract/images_to_pdf.py <population>_train_and_test.csv images.pdf --image-root <folder> --n 20 --one-per CPR_MOR
 """
 
 import argparse
@@ -15,6 +15,9 @@ def parse_args():
     parser.add_argument("output_pdf", type=Path, help="PDF to write")
     parser.add_argument("--n", type=int, required=True, help="Number of images")
     parser.add_argument("--column", default="NO_OCR_FILE_PATH", help="Column with the image paths")
+    parser.add_argument(
+        "--image-root", type=Path, default=Path(), help="Folder the image paths are relative to. Absolute paths are kept"
+    )
     parser.add_argument("--one-per", help="Column to pick at most one image per value of, e.g. CPR_MOR")
     parser.add_argument("--seed", type=int, default=42, help="Seed of the random selection")
     return parser.parse_args()
@@ -48,7 +51,7 @@ def main():
     args = parse_args()
     images = select_images(args.population_csv, args.column, args.one_per, args.n, args.seed)
     args.output_pdf.parent.mkdir(parents=True, exist_ok=True)
-    write_pdf(images[args.column], args.output_pdf)
+    write_pdf([args.image_root / path for path in images[args.column]], args.output_pdf)
 
     # The row behind each page
     pages_csv = args.output_pdf.with_suffix(".csv")
