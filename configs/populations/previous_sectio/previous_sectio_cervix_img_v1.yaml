@@ -75,46 +75,6 @@ conditional_criteria:
         column: CPR_MOR
         operator: "=="
         value: "INVALID"
-  # From diagnoses: DZ358E or DO342 noted before or during this pregnancy
-  - action: add_column
-    name: sectio_before_or_during_current_pregnancy
-    conditions:
-      - custom:
-        function: match_events_with_child
-        args:
-          sources:
-            - table:
-                table1: ${paths.input_dir_SDS}/t_diag.csv
-                table2: ${paths.input_dir_SDS}/t_adm.csv
-                left_on: V_RECNUM
-                right_on: K_RECNUM
-              match_on: V_CPR
-              population_column: CPR_MOR
-              code_column: C_DIAG
-              operator: startswith_any
-              codes: [DZ358E, DO342]
-              date_column: D_INDDTO
-              time_window: ${time_conditionals.before_birth}
-            - table:
-                table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
-                table2: ${paths.input_dir_SDS}/nyfoedte.csv
-                left_on: DW_EK_Foedsel
-                right_on: DW_EK_Foedsel
-              match_on: CPRnummer_Mor
-              population_column: CPR_MOR
-              code_column: DiagnoseKode
-              operator: startswith_any
-              codes: [DZ358E, DO342]
-              date_column: StartDato_Kontakt
-              time_window: ${time_conditionals.before_birth}
-            - table: ${paths.input_dir_SP}/Mor - CPMI - Diagnoseliste.csv
-              match_on: MOR_CPR
-              population_column: CPR_MOR
-              code_column: Diagnosekode
-              operator: startswith_any
-              codes: [DZ358E, DO342]
-              date_column: Noteret_dato
-              time_window: ${time_conditionals.before_birth}
   # From births: an earlier birth by sectio, before this pregnancy started
   - action: add_column
     name: sectio_before_current_pregnancy
@@ -143,13 +103,7 @@ conditional_criteria:
               time_window: ${time_conditionals.before_pregnancy}
   - action: include
     conditions:
-      - standard:
-        table: population
-        match_on: CPR_BARN
-        column: sectio_before_or_during_current_pregnancy
-        operator: is_true
-        value:
-      - standard: or
+      - standard: 
         table: population
         match_on: CPR_BARN
         column: sectio_before_current_pregnancy
