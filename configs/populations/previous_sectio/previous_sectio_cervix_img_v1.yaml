@@ -126,6 +126,20 @@ imaging_matching_criteria:
   - function: find_images_with_one_region
     args:
       columns: [PDX, PDY]
+  # Filter1: Scan-to-delivery interval
+  # Filter2: GA at scan
+  - function: find_images_within_time_windows
+    args:
+      scan_date_column: STUDY_DATE
+      image_path_column: ${population.file_path_key}
+      population_ga_in_days_at_delivery_column: GA
+      population_delivery_date_column: BIRTHDAY
+      min_diff_days_scan_to_delivery: 0
+      max_diff_days_scan_to_delivery: 210
+      min_ga_in_days_at_scan: 112
+      max_ga_in_days_at_scan: 168
+      # Adds the columns scan_to_delivery and ga_at_scan (days)
+      add_columns: True
   # Only cervix
   - function: find_images_with_predicted_classes
     args:
