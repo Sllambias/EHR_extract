@@ -411,9 +411,18 @@ def find_event_dates(
     if time_window is not None:
         min_date = date_bound_expr(**time_window["min_date"])
         max_date = date_bound_expr(**time_window["max_date"])
-        events = events.filter(pl.col("EVENT_DATE").is_null() | pl.col("EVENT_DATE").is_between(min_date, max_date))
+        if min_date is not None:
+            events = events.filter(pl.col("EVENT_DATE").is_null() | (pl.col("EVENT_DATE") >= min_date))
+        if max_date is not None:
+            events = events.filter(pl.col("EVENT_DATE").is_null() | (pl.col("EVENT_DATE") <= max_date))
     is_placement = date_is_placement and date_column is not None
     return events.select(population_key_column, "EVENT_DATE", IS_PLACEMENT=pl.lit(is_placement))
+
+
+def match_events_with_child(sources, population, population_key_column):
+    """IDs of children with an event in any of the sources, inside its time window. Undated events do not count."""
+    events = pl.concat([find_event_dates(population, population_key_column, **source) for source in sources])
+    return set(events.drop_nulls("EVENT_DATE")[population_key_column])
 
 
 def find_images_before_event(sources, population, population_key_column, keep_same_day=False, study_date_column="STUDY_DATE"):

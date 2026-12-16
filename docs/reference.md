@@ -46,6 +46,7 @@ works on standard conditions only.
 |---|---|
 | `find_close_births` | `value`, `operator`, `table`, `match_on`, `mom_column`, `birth_id_column`, `delivery_date_column` |
 | `find_duplicated_ids` | `table`, `match_on`, `id_columns`, optional `min_count` (default 2), `ignore_null_ids` (default `False`: rows with an empty id column form a group too), `count_distinct_children` (default `False`: counts rows, not distinct `match_on`) |
+| `match_events_with_child` | `sources`, as for `find_images_before_event` ([below](#in-imaging_matching_criteria--return-population-discard_stats)). A child matches if any source has an event in its `time_window`. Events without a readable date do not count |
 | `match_years_with_child_cpr_on_birthdate` | `date_start`, `date_end` (both `"DDMMYYYY"`), `value_table_path`, `value_time_column`, `value_child_cpr_column` |
 | `match_value_with_child_cpr_on_birthdate` | `operator`, `value`, `value_table_path`, `value_column`, `value_time_column`, `value_mother_cpr_column`, `population_mother_cpr_column`, `population_child_cpr_column`, `population_birth_column`, `population_gestational_age_column`, optional `include_days_after_birth` (default 0) |
 | `match_value_with_child_cpr_on_birth_id` | `operator`, `value`, `value_table_path`, `value_column`, `value_table_birth_id_column`, `mapping_table_path`, `mapping_table_birth_id_column`, `mapping_table_child_cpr_column` |
