@@ -1,0 +1,49 @@
+# Every child with a known mother, in any source. Feeds configs/tables_merged/maternal_diabetes.yaml.
+defaults:
+  - default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  input_dir_SP: /storage/archive/UCPH/DeepFetal/SP/tables
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+population:
+  population_key: b_cpr
+  split_key: m_cpr
+  file_path_key: FILE_PATH
+  deduplication_key: b_cpr
+  # No GA column, so no birth is dropped for a missing or non-numeric GA.
+  # Column names are the ones tables_merged/maternal_diabetes.yaml reads.
+  tables:
+    - table: ${paths.input_dir_SDS}/mfr.csv
+      columns:
+        b_cpr: CPR_BARN
+        m_cpr: CPR_MODER
+        pregnancy_end: FOEDSELSDATO
+    - table: ${paths.input_dir_SDS}/nyfoedte.csv
+      columns:
+        b_cpr: CPRnummer_Barn
+        m_cpr: CPRnummer_Mor
+        pregnancy_end: FoedselsDato_Barn
+    - table: ${paths.input_dir_SP}/Population.csv
+      columns:
+        b_cpr: BABY_CPR
+        m_cpr: MOR_CPR
+        pregnancy_end: Fødselstidspunkt
+
+conditional_criteria:
+  # Must have a mother and a child
+  - action: exclude
+    conditions:
+      - standard:
+        table: population
+        match_on: b_cpr
+        column: m_cpr
+        operator: "missing"
+        value:
