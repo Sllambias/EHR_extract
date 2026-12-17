@@ -5,7 +5,7 @@ defaults:
 
 paths:
   input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
-  population: ${oc.env:EHR_EXTRACT_OUTPUTS}/
+  population: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/datanationalhjerte/datanationalhjerte_phair_updated.csv
   output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/${hydra:job.config_name}
   table_save_path: ${paths.output_dir}/table_${hydra:job.config_name}.csv
   summary_save_path: ${paths.output_dir}/summary_${hydra:job.config_name}.csv
@@ -49,9 +49,6 @@ time_conditionals:
     max_date: {date_col: pregnancy_end, offset_days: 0}
 
 extract_criteria: []
-
-# LPR rows are the mother's (V_CPR). True when she has a matching record dated up to this child's birth.
-# The code lists in `value` are still to be filled in; an empty list matches nothing.
 conditional_bool_criteria:
   - name: diabetes
     key_column: b_cpr
@@ -66,7 +63,7 @@ conditional_bool_criteria:
           right_on: [K_RECNUM]
         match_on: V_CPR
         column: C_DIAG
-        operator: "startswith"
+        operator: "in"
         value: ['DE10', 'DE11', 'DE12', 'DE13', 'DE14']
         date_col: D_INDDTO
   - name: gestational_diabetes
@@ -83,9 +80,9 @@ conditional_bool_criteria:
         match_on: V_CPR
         column: C_DIAG
         operator: "startswith"
-        value: ['DO244']
+        value: DO244
         date_col: D_INDDTO
-  # Any A10 (drugs used in diabetes) ATC code in epikur_1-4: the four tables are OR'd.
+  # Any A10 (drugs used in diabetes) ATC code in epikur_1-4
   - name: received_diabetes_medicine
     key_column: b_cpr
     match_on: m_cpr
