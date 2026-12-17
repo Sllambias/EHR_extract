@@ -109,13 +109,6 @@ conditional_bool_criteria:
         operator: "startswith"
         value: "A10"
         date_col: eksd
-      - condition: or
-        table: ${paths.input_dir_SDS}/epikur_4.csv
-        match_on: cpr
-        column: atc
-        operator: "startswith"
-        value: "A10"
-        date_col: eksd
 
 custom_extract_criteria:
   ### Mother
