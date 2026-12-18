@@ -1,0 +1,122 @@
+# @package _global_
+# One row per child of configs/populations/all_births_v1.yaml, with a boolean for whether the mother
+# had diabetes before or during the pregnancy.
+#   python EHR_extract/table.py --config-name maternal_diabetes
+defaults:
+  - /default
+  - _self_
+
+paths:
+  input_dir_SDS: ${oc.env:EHR_EXTRACT_DATA}/SDS/registers_pseudonymized
+  input_dir_SP: ${oc.env:EHR_EXTRACT_DATA}/SP/tables
+  population: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/all_births_v1/all_births_v1_population_train_and_test.csv
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/tables/${hydra:job.config_name}
+  table_save_path: ${paths.output_dir}/table_${hydra:job.config_name}.csv
+  summary_save_path: ${paths.output_dir}/summary_${hydra:job.config_name}.csv
+  discards_save_path: ${paths.output_dir}/discards_${hydra:job.config_name}.json
+
+strict: True
+
+summary_table:
+  make_table: False
+
+base_table:
+  population: ${paths.population}
+  population_column: b_cpr
+  tables:
+    - table: ${paths.population}
+      columns: {m_cpr: m_cpr, b_cpr: b_cpr, pregnancy_end: pregnancy_end}
+  key_columns: [b_cpr, m_cpr, pregnancy_end]
+  dtypes: {b_cpr: string, m_cpr: string, pregnancy_end: date}
+  add_columns: []
+
+time_conditionals:
+  # No lower bound: any diagnosis dated up to the birth, i.e. before or during the pregnancy.
+  before_and_during_pregnancy:
+    min_date:
+      date_col: null
+      offset_days: 0
+    max_date:
+      date_col: pregnancy_end
+      offset_days: 0
+
+extract_criteria: []
+custom_extract_criteria: []
+
+conditional_bool_criteria:
+  # DE10-DE14: diabetes mellitus, DO24: diabetes in pregnancy (pre-existing and gestational)
+  - name: maternal_diabetes
+    key_column: b_cpr
+    match_on: m_cpr
+    time_window: before_and_during_pregnancy
+    conditions:
+      - condition:
+        table: ${paths.input_dir_SP}/Mor - CPMI - Diagnoseliste.csv
+        match_on: MOR_CPR
+        column: Diagnosekode
+        operator: startswith_any
+        value: &diabetes_codes ["DE10", "DE11", "DE12", "DE13", "DE14", "DO24"]
+        date_col: Noteret_dato
+      # Diagnoses recorded on the delivery contact, dated at the birth
+      - condition: or
+        table:
+          table1: ${paths.input_dir_SDS}/mor_diagnoser.csv
+          table2: ${paths.input_dir_SDS}/nyfoedte.csv
+          left_on: DW_EK_Foedsel
+          right_on: DW_EK_Foedsel
+        match_on: CPRnummer_Mor
+        column: DiagnoseKode
+        operator: startswith_any
+        value: *diabetes_codes
+        date_col: FoedselsDato_Barn
+      - condition: or
+        table:
+          table1: ${paths.input_dir_SDS}/t_diag.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: V_RECNUM
+          right_on: K_RECNUM
+        match_on: V_CPR
+        column: C_DIAG
+        operator: startswith_any
+        value: *diabetes_codes
+        date_col: D_INDDTO
+      - condition: or
+        table:
+          table1: ${paths.input_dir_SDS}/t_diag.csv
+          table2: ${paths.input_dir_SDS}/t_adm.csv
+          left_on: V_RECNUM
+          right_on: K_RECNUM
+        match_on: V_CPR
+        column: C_TILDIAG
+        operator: startswith_any
+        value: *diabetes_codes
+        date_col: D_INDDTO
+      # A10 ATC codes indicate diabetes medication in the prescription tables.
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_1.csv
+        match_on: cpr
+        column: atc
+        operator: startswith
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_2.csv
+        match_on: cpr
+        column: atc
+        operator: startswith
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_3.csv
+        match_on: cpr
+        column: atc
+        operator: startswith
+        value: "A10"
+        date_col: eksd
+      - condition: or
+        table: ${paths.input_dir_SDS}/epikur_4.csv
+        match_on: cpr
+        column: atc
+        operator: startswith
+        value: "A10"
+        date_col: eksd
