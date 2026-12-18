@@ -1,6 +1,6 @@
 # @package _global_
 # Cervix images from pregnancies of women with a previous caesarean (sectio), to look for the scar.
-# Pick the images with images_to_pdf.py and --one-per CPR_MOR to get different women.
+# Scans from 2026 only. Pick 100 with images_to_pdf.py --n 100 --one-per CPR_MOR to get different women.
 defaults:
   - /default@
   - _self_
@@ -126,6 +126,11 @@ imaging_matching_criteria:
   - function: find_images_with_one_region
     args:
       columns: [PDX, PDY]
+  # Only scans from 2026
+  - function: find_images_in_scan_years
+    args:
+      year_from: 2026
+      year_to: 2026
   # Filter1: Scan-to-delivery interval
   # Filter2: GA at scan
   - function: find_images_within_time_windows
