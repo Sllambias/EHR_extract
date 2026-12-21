@@ -6,8 +6,13 @@ from dotenv import load_dotenv
 from EHR_extract.utils.custom_find_functions import (
     find_close_births,
     find_duplicated_ids,
+    find_images_before_event,
+    find_images_in_scan_years,
+    find_images_with_min_mother_age_at_scan,
+    find_images_with_one_region,
     find_images_with_predicted_classes,
     find_images_within_time_windows,
+    keep_one_row_per_image,
     match_images_with_child,
     match_value_with_child_cpr_on_birth_id,
     match_value_with_child_cpr_on_birthdate,
@@ -24,6 +29,7 @@ from EHR_extract.utils.utils import (
     deduplicate_on_key,
     filter_numeric_rows,
     format_criterion,
+    format_dates,
     get_python_operator,
     load_table,
     merge_composed_population_tables,
@@ -47,6 +53,7 @@ custom_functions = {
     "find_neonatal_stay": find_neonatal_stay,
     "find_close_births": find_close_births,
     "find_images_within_time_windows": find_images_within_time_windows,
+    "find_images_with_one_region": find_images_with_one_region,
     "find_images_with_predicted_classes": find_images_with_predicted_classes,
     "find_duplicated_ids": find_duplicated_ids,
     "match_images_with_child": match_images_with_child,
@@ -55,6 +62,10 @@ custom_functions = {
     "match_value_with_child_cpr_on_lpr_id_to_mom_cpr_to_birthdate": match_value_with_child_cpr_on_lpr_id_to_mom_cpr_to_birthdate,
     "match_years_with_child_cpr_on_birthdate": match_years_with_child_cpr_on_birthdate,
     "merge_population_on": merge_population_on,
+    "find_images_before_event": find_images_before_event,
+    "find_images_with_min_mother_age_at_scan": find_images_with_min_mother_age_at_scan,
+    "find_images_in_scan_years": find_images_in_scan_years,
+    "keep_one_row_per_image": keep_one_row_per_image,
 }
 
 
@@ -197,6 +208,8 @@ def extract_from_cfg(cfg, population):
             elif conditional == "and":
                 current_condition_population = current_condition_population.intersection(matched_ids)
                 current_values.append(condition_values)
+            elif conditional == "and_not":
+                current_condition_population = current_condition_population.difference(matched_ids)
             elif conditional == "or":
                 criterion_population = criterion_population.union(current_condition_population)
                 criterion_values += keep_matched_values(
@@ -229,10 +242,13 @@ def extract_from_cfg(cfg, population):
 
     logging.info("\n ### Applying imaging matching criteria ### \n")
     if "imaging_table" in cfg.keys():
+        n_children_before = len(population)
         population = match_images_with_child(
             table_cfg=cfg.imaging_table,
             population=population,
         )
+        n_children_after = population[cfg.population.population_key].n_unique()
+        all_discards.append(["match_images_with_child", "N/A", n_children_before - n_children_after, n_children_before])
         logging.info(
             f"After matching images with patients: \n"
             f"Valid image+patient matches: {len(population)} with "
@@ -274,6 +290,24 @@ def make_train_test_split(holdout_csv_path, population, split_key):
     return train, test
 
 
+def add_split_assignment(split_assignment_csv, population, split_key):
+    """Add the split and test_set_* columns of a split.py assignment. IDs not in it get split "not_in_split"."""
+    assignment = load_table(split_assignment_csv)
+    test_set_columns = [column for column in assignment.columns if column.startswith("test_set_")]
+    population = population.join(assignment, on=split_key, how="left")
+    population = population.with_columns(pl.col("split").fill_null("not_in_split"), pl.col(test_set_columns).fill_null(False))
+    logging.info(f"Rows per split:\n{population['split'].value_counts(sort=True)}")
+    return population
+
+
+def write_population(population, cfg, suffix):
+    """Write the population with the date_columns as YYYY-MM-DD."""
+    population = format_dates(population, cfg.get("date_columns", []))
+    population.write_csv(cfg.paths.population_save_path + suffix + ".csv")
+    if cfg.get("write_parquet", False):
+        population.write_parquet(cfg.paths.population_save_path + suffix + ".parquet")
+
+
 @hydra.main(
     config_path=get_config_path(),
     config_name="default",
@@ -312,7 +346,10 @@ def main(cfg: DictConfig) -> None:
 
     discards_file_path.write_text(json.dumps(d, indent=4))
 
-    population.write_csv(cfg.paths.population_save_path + "_train_and_test.csv")
+    if cfg.paths.get("split_assignment_csv", None) is not None:
+        population = add_split_assignment(cfg.paths.split_assignment_csv, population, cfg.population.split_key)
+
+    write_population(population, cfg, "_train_and_test")
 
     if cfg.paths.holdout_csv is not None:
         train_pop, test_pop = make_train_test_split(cfg.paths.holdout_csv, population, cfg.population.split_key)
@@ -328,8 +365,8 @@ def main(cfg: DictConfig) -> None:
                 f"leak detected in train and test splits. Removing leaked samples from TEST but this should be investigated. Leaked IDs: {intersection}"
             )
             test_pop = test_pop.filter(~pl.col(cfg.population.population_key).is_in(intersection))
-        train_pop.write_csv(cfg.paths.population_save_path + "_train.csv")
-        test_pop.write_csv(cfg.paths.population_save_path + "_test.csv")
+        write_population(train_pop, cfg, "_train")
+        write_population(test_pop, cfg, "_test")
 
 
 if __name__ == "__main__":

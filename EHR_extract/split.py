@@ -5,7 +5,12 @@ import os
 import polars as pl
 from datetime import datetime
 from dotenv import load_dotenv
-from EHR_extract.utils.custom_split_functions import kfold, preterm_custom1
+from EHR_extract.utils.custom_split_functions import (
+    hospital_and_random_test_sets,
+    kfold,
+    preterm_custom1,
+    test_hospitals,
+)
 from EHR_extract.utils.paths import get_config_path
 from EHR_extract.utils.utils import RecursiveSearchpathPlugin, merge_population_tables
 from hydra.core.plugins import Plugins
@@ -15,7 +20,34 @@ Plugins.instance().register(RecursiveSearchpathPlugin)
 
 load_dotenv()
 
-custom_split_functions = {"preterm_custom1": preterm_custom1, "kfold": kfold}
+custom_split_functions = {
+    "preterm_custom1": preterm_custom1,
+    "kfold": kfold,
+    "test_hospitals": test_hospitals,
+    "hospital_and_random_test_sets": hospital_and_random_test_sets,
+}
+
+
+def extend_previous_splits(train_df, test_df, previous_train_path, previous_test_path, population_key):
+    """Keep every ID of the previous splits in its old split. Only IDs in neither previous split come from the new ones."""
+    if not (previous_train_path and previous_test_path):
+        raise ValueError("Extending splits needs both update_train_split and update_test_split")
+    previous_train_df = pl.read_csv(previous_train_path, columns=[population_key], infer_schema=False)
+    previous_test_df = pl.read_csv(previous_test_path, columns=[population_key], infer_schema=False)
+    previous_ids = pl.concat([previous_train_df, previous_test_df])[population_key]
+    assert not previous_train_df[population_key].is_in(previous_test_df[population_key].implode()).any(), (
+        "polution between the previous train & test splits"
+    )
+
+    train_df = train_df.select(pl.col(population_key).cast(pl.String))
+    test_df = test_df.select(pl.col(population_key).cast(pl.String))
+    new_train_df = train_df.filter(~pl.col(population_key).is_in(previous_ids.implode()))
+    new_test_df = test_df.filter(~pl.col(population_key).is_in(previous_ids.implode()))
+    print(
+        f"Kept {len(previous_train_df)} train and {len(previous_test_df)} test IDs from the previous splits. "
+        f"Added {len(new_train_df)} new train and {len(new_test_df)} new test IDs."
+    )
+    return pl.concat([previous_train_df, new_train_df]), pl.concat([previous_test_df, new_test_df])
 
 
 def create_splits(
@@ -31,7 +63,13 @@ def create_splits(
     rng = np.random.default_rng(seed=seed)
 
     if custom_split_fn is not None:
-        return custom_split_functions[custom_split_fn](population_cfg, population=population)
+        split_fn = custom_split_functions[custom_split_fn]
+        if not (update_train_split or update_test_split):
+            return split_fn(population_cfg, population=population)
+        train_df, test_df = split_fn(population_cfg, population=population)
+        return extend_previous_splits(
+            train_df, test_df, update_train_split, update_test_split, population_cfg.population_key
+        )
 
     if update_splits_negative:
         prev_train_population = set(pl.read_csv(update_splits_negative["train_split"])[population_cfg.population_key])
@@ -97,7 +135,7 @@ def create_splits(
     version_base="1.2",
 )
 def main(cfg: DictConfig) -> None:
-    train_df, test_df = create_splits(
+    splits = create_splits(
         population_cfg=cfg.population,
         update_train_split=cfg.get("update_train_split", False),
         update_test_split=cfg.get("update_test_split", False),
@@ -108,6 +146,18 @@ def main(cfg: DictConfig) -> None:
     )
 
     timestamp = datetime.today().strftime("%Y-%m-%d")
+
+    if isinstance(splits, pl.DataFrame):
+        assignment_path = os.path.join(cfg.paths.output_dir, f"split_assignment_{timestamp}.csv")
+        if os.path.exists(assignment_path):
+            logging.warning(
+                "A SPLIT ASSIGNMENT WITH AN IDENTICAL NAME ALREADY EXISTS. WILL NOT SAVE THE CURRENTLY GENERATED SPLIT."
+                "If this is intended manually delete the old split or change the output_dir."
+            )
+        else:
+            splits.write_csv(assignment_path, separator=",")
+        return
+    train_df, test_df = splits
 
     train_output_path = os.path.join(cfg.paths.output_dir, f"train_split_{cfg.holdout_frac}_{timestamp}.csv")
     test_output_path = os.path.join(cfg.paths.output_dir, f"test_split_{cfg.holdout_frac}_{timestamp}.csv")

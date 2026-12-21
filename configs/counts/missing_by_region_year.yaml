@@ -1,0 +1,79 @@
+# @package _global_
+defaults:
+  - /default@
+  - /counts/count_ids@
+  - _self_
+
+paths:
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/counts/${hydra:job.config_name}
+  children_save_path: ${paths.output_dir}/${hydra:job.config_name}_children.csv
+  by_region_save_path: ${paths.output_dir}/${hydra:job.config_name}_by_region.csv
+  by_year_save_path: ${paths.output_dir}/${hydra:job.config_name}_by_year.csv
+  by_region_year_save_path: ${paths.output_dir}/${hydra:job.config_name}_by_region_year.csv
+
+# SHAK hospital code -> region and hospital name
+region_lookup:
+  table: ${paths.input_dir_SDS}/organisationer.csv
+  columns:
+    HOSPITAL_CODE: shak_sgh
+    REGION: region_tekst
+    HOSPITAL: shak_sgh_tekst
+
+# Birth hospital and region per child. The script uses REGION from HOSPITAL_CODE, else REGION_NYFOEDTE, else REGION_SP
+conditional_criteria:
+  # SHAK code of the birth hospital: nyfoedte from 2019, mfr before
+  - action: add_column
+    name: HOSPITAL_CODE
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: SHAK_Sygehus
+        date_col: FoedselsDato_Barn
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        retrieve: SYGEHUS
+        date_col: FOEDSELSDATO
+  # Region of the hospital, clinic or midwife that reported the birth
+  - action: add_column
+    name: REGION_NYFOEDTE
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: AnsvarligRegion_Geo_Tekst
+        date_col: FoedselsDato_Barn
+  - action: add_column
+    name: HOSPITAL_NYFOEDTE
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        retrieve: AnsvarligInstitution_Tekst
+        date_col: FoedselsDato_Barn
+  - action: add_column
+    name: HOSPITAL_SP
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Fødselsresume - DEL 1.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: [BABY_Fødsel_ID]
+          right_on: [BABY_Fødsel_ID]
+        match_on: BABY_CPR
+        retrieve: Fødested
+        date_col: Fødselstidspunkt
+  # The mother's region in SP, latest update
+  - action: add_column
+    name: REGION_SP
+    conditions:
+      - standard:
+        table:
+          table1: ${paths.input_dir_SP}/Mor - Patientinfo tillæg til CPMI.csv
+          table2: ${paths.input_dir_SP}/Population.csv
+          left_on: [MOR_CPR]
+          right_on: [MOR_CPR]
+        match_on: BABY_CPR
+        retrieve: Region
+        date_col: Dato for seneste opdatering
