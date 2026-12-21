@@ -1,0 +1,112 @@
+# @package _global_
+# Katia: number of children born 2015-2026, in total and by gestational age band.
+# The log has the total as "Population size" and each band as "Added column <band>: <n> IDs matched".
+# These are children, not births: twins count as two. The stillbirths in mfr (2015-2018) share one CPR and are left out.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Katia/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+# GA is not a population column, so children without a numeric GA are kept and count in the total
+population:
+  population_key: CPR_BARN
+  deduplication_key: CPR_BARN
+  tables:
+    - table: ${paths.input_dir_SDS}/mfr.csv
+      columns:
+        CPR_BARN: CPR_BARN
+        CPR_MOR: CPR_MODER
+        BIRTHDAY: FOEDSELSDATO
+    - table: ${paths.input_dir_SDS}/nyfoedte.csv
+      columns:
+        CPR_BARN: CPRnummer_Barn
+        CPR_MOR: CPRnummer_Mor
+        BIRTHDAY: FoedselsDato_Barn
+
+conditional_criteria:
+  # Child CPR is INVALID or shared by several births
+  - action: exclude
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: CPR_BARN
+        operator: "=="
+        value: "INVALID"
+      - custom: or
+        function: find_duplicated_ids
+        args:
+          table: ${paths.input_dir_SDS}/mfr.csv
+          match_on: CPR_BARN
+          id_columns: CPR_BARN
+      - custom: or
+        function: find_duplicated_ids
+        args:
+          table: ${paths.input_dir_SDS}/nyfoedte.csv
+          match_on: CPRnummer_Barn
+          id_columns: CPRnummer_Barn
+  # Born 2015-2026
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_BARN
+        column: BIRTHDAY
+        operator: startswith_any
+        value: ["2015", "2016", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026"]
+  # Before 32+0
+  - action: add_column
+    name: GA_BELOW_32_0
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Gestationsalder
+        operator: between
+        value: [1, 223]
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: GESTATIONSALDER_DAGE
+        operator: between
+        value: [1, 223]
+  # 32+0 to 34+0
+  - action: add_column
+    name: GA_32_0_TO_34_0
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Gestationsalder
+        operator: between
+        value: [224, 238]
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: GESTATIONSALDER_DAGE
+        operator: between
+        value: [224, 238]
+  # 34+1 to 36+6
+  - action: add_column
+    name: GA_34_1_TO_36_6
+    conditions:
+      - standard:
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Barn
+        column: Gestationsalder
+        operator: between
+        value: [239, 258]
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_BARN
+        column: GESTATIONSALDER_DAGE
+        operator: between
+        value: [239, 258]
