@@ -1,0 +1,128 @@
+# @package _global_
+# Katia step 1 of 5: the births of the women who can be in the cohort. One row per child.
+# Only women with at least two births, a birth in 2015-2026 and a birth at term are kept, so that the steps after this one
+# work on a much smaller table than the birth registers. Katia_v1.yaml lists all the steps.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Katia/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+# The key is the mother, so each criterion keeps or removes all births of a woman.
+# The column is not called GA, because extract.py drops rows without a numeric GA, and those births still count as births.
+population:
+  population_key: CPR_MOR
+  deduplication_key: null
+  tables:
+    - table: ${paths.input_dir_SDS}/mfr.csv
+      columns:
+        CPR_BARN: CPR_BARN
+        CPR_MOR: CPR_MODER
+        GA_DAYS: GESTATIONSALDER_DAGE
+        BIRTHDAY: FOEDSELSDATO
+    - table: ${paths.input_dir_SDS}/nyfoedte.csv
+      columns:
+        CPR_BARN: CPRnummer_Barn
+        CPR_MOR: CPRnummer_Mor
+        GA_DAYS: Gestationsalder
+        BIRTHDAY: FoedselsDato_Barn
+
+conditional_criteria:
+  # All births with an INVALID mother would otherwise look like births of the same woman
+  - action: exclude
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        column: CPR_MOR
+        operator: "=="
+        value: "INVALID"
+  # At least one birth in 2015-2026
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        column: BIRTHDAY
+        operator: startswith_any
+        value: ["2015", "2016", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026"]
+  # At least one birth at term
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        column: GA_DAYS
+        operator: between
+        value: [259, 294]
+  # At least two children: two in the same register, or one in each
+  - action: include
+    conditions:
+      - custom:
+        function: find_duplicated_ids
+        args:
+          table: ${paths.input_dir_SDS}/mfr.csv
+          match_on: CPR_MODER
+          id_columns: CPR_MODER
+      - custom: or
+        function: find_duplicated_ids
+        args:
+          table: ${paths.input_dir_SDS}/nyfoedte.csv
+          match_on: CPRnummer_Mor
+          id_columns: CPRnummer_Mor
+      - standard: or
+        table: ${paths.input_dir_SDS}/mfr.csv
+        match_on: CPR_MODER
+      - standard: and
+        table: ${paths.input_dir_SDS}/nyfoedte.csv
+        match_on: CPRnummer_Mor
+
+  # Per woman, so that Katia_birth_pairs_v1.yaml does not need to join all births to each other for these
+  - action: add_column
+    name: ALL_BIRTHS_AT_TERM
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+      - standard: and_not
+        table: population
+        match_on: CPR_MOR
+        column: GA_DAYS
+        operator: "<"
+        value: 259
+      - standard: and_not
+        table: population
+        match_on: CPR_MOR
+        column: GA_DAYS
+        operator: ">"
+        value: 294
+  - action: add_column
+    name: LATEST_BIRTHDAY
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        date_col: BIRTHDAY
+        retrieve: BIRTHDAY
+  # Case or control: a birth at GA 16+0 to 32+0, or only births at term
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        column: GA_DAYS
+        operator: between
+        value: [112, 224]
+      - standard: or
+        table: population
+        match_on: CPR_MOR
+        column: ALL_BIRTHS_AT_TERM
+        operator: is_true
+        value: null

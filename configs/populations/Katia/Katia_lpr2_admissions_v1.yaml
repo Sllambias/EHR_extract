@@ -1,0 +1,34 @@
+# @package _global_
+# Katia step 3 of 5: the LPR2 admissions of the women in Katia_birth_pairs_v1.yaml. One row per admission.
+# Katia_v1.yaml and Katia_table_v1.yaml join t_diag, t_sksopr and t_sksube to this small table instead of
+# to all of t_adm.csv. Needs the output of Katia_birth_pairs_v1.yaml.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  birth_pairs: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Katia/Katia_birth_pairs_v1/Katia_birth_pairs_v1_population_train_and_test.csv
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Katia/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+population:
+  population_key: CPR_MOR
+  deduplication_key: null
+  tables:
+    - table: ${paths.input_dir_SDS}/t_adm.csv
+      columns:
+        CPR_MOR: V_CPR
+        ADMISSION_ID: K_RECNUM
+        ADMISSION_DATE: D_INDDTO
+
+conditional_criteria:
+  - action: include
+    conditions:
+      - standard:
+        table: ${paths.birth_pairs}
+        match_on: CPR_MOR

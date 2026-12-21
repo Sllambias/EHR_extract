@@ -1,0 +1,218 @@
+# @package _global_
+# Katia: women with a term birth followed by a preterm birth (cases) and women with only term births (controls).
+#
+# One row per woman, for her birth 2 (CPR_BARN, BIRTHDAY, GA), with birth 1 in PREV_BIRTHDAY and PREV_GA.
+#   Case:    birth 1 at term, birth 2 at GA 16+0 to 32+0. It is her first preterm birth, so term-term-preterm uses her
+#            births 2 and 3, and term-preterm-preterm her births 1 and 2.
+#   Control: all her births at term. Birth 1 and 2 are her two latest births.
+#   Term is GA 37+0 to 42+0 (259 to 294 days). Birth 2 is in 2015-2026, birth 1 can be earlier.
+#
+# The cohort is built in steps, to use little memory. Each step reads the output of the ones before it:
+#   1. Katia_births_v1           births of the women who can be in the cohort
+#   2. Katia_birth_pairs_v1      birth 1 and 2 of cases and controls
+#   3. Katia_lpr2_admissions_v1  their LPR2 admissions
+#   4. Katia_lpr3_contacts_v1    their LPR3 contacts
+#   5. Katia_v1 (this file)      exclusions on diagnoses and treatments
+# The variables of tables 1-4 are then added by tables_merged/Katia/Katia_table_v1.yaml.
+#
+# Not included, because it needs new code: spontaneous abortions after week 16, stillbirths in mfr (2015-2018) as birth 2,
+# and the matching of controls to cases on hospital, year and parity.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  input_dir_SP: /storage/archive/UCPH/DeepFetal/SP/tables
+  steps_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Katia
+  birth_pairs: ${paths.steps_dir}/Katia_birth_pairs_v1/Katia_birth_pairs_v1_population_train_and_test.csv
+  lpr2_admissions: ${paths.steps_dir}/Katia_lpr2_admissions_v1/Katia_lpr2_admissions_v1_population_train_and_test.csv
+  lpr3_contacts: ${paths.steps_dir}/Katia_lpr3_contacts_v1/Katia_lpr3_contacts_v1_population_train_and_test.csv
+  output_dir: ${paths.steps_dir}/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+# There is one row per woman, so the key is the mother and her tables are matched without a join to the birth registers
+population:
+  population_key: CPR_MOR
+  deduplication_key: CPR_MOR
+  tables:
+    - table: ${paths.birth_pairs}
+      columns:
+        CPR_BARN: CPR_BARN
+        CPR_MOR: CPR_MOR
+        GA: GA
+        BIRTHDAY: BIRTHDAY
+        PREV_GA: PREV_GA
+        PREV_BIRTHDAY: PREV_BIRTHDAY
+        IN_SP: IN_SP
+
+# A pregnancy is BIRTHDAY - GA to BIRTHDAY
+time_conditionals:
+  before_pregnancy_2:
+    min_date: {date_col: null}
+    max_date: {date_col: BIRTHDAY, subtract_days_col: GA, offset_days: -1}
+  up_to_birth_2:
+    min_date: {date_col: null}
+    max_date: {date_col: BIRTHDAY}
+  pregnancy_2:
+    min_date: {date_col: BIRTHDAY, subtract_days_col: GA}
+    max_date: {date_col: BIRTHDAY}
+  at_birth_2:
+    min_date: {date_col: BIRTHDAY}
+    max_date: {date_col: BIRTHDAY}
+  pregnancy_1:
+    min_date: {date_col: PREV_BIRTHDAY, subtract_days_col: PREV_GA}
+    max_date: {date_col: PREV_BIRTHDAY}
+  at_birth_1:
+    min_date: {date_col: PREV_BIRTHDAY}
+    max_date: {date_col: PREV_BIRTHDAY}
+
+# Sources that several criteria share. Used below as `<<: *name`, which copies the keys into the condition.
+# The small table of admissions or contacts goes first in the LPR joins, so that the result is small too.
+sources:
+  mfr: &mfr
+    table: ${paths.input_dir_SDS}/mfr.csv
+    match_on: CPR_MODER
+    date_col: FOEDSELSDATO
+  nyfoedte: &nyfoedte
+    table: ${paths.input_dir_SDS}/nyfoedte.csv
+    match_on: CPRnummer_Mor
+    date_col: FoedselsDato_Barn
+  sp_diagnoses: &sp_diagnoses
+    table: ${paths.input_dir_SP}/Mor - CPMI - Diagnoseliste.csv
+    match_on: MOR_CPR
+    column: Diagnosekode
+    operator: startswith_any
+    date_col: Noteret_dato
+  lpr2_diagnoses: &lpr2_diagnoses
+    table: {table1: "${paths.lpr2_admissions}", table2: "${paths.input_dir_SDS}/t_diag.csv", left_on: ADMISSION_ID, right_on: V_RECNUM}
+    match_on: CPR_MOR
+    column: C_DIAG
+    operator: startswith_any
+    date_col: ADMISSION_DATE
+  lpr3_diagnoses: &lpr3_diagnoses
+    table: {table1: "${paths.lpr3_contacts}", table2: "${paths.input_dir_SDS}/diagnoser.csv", left_on: CONTACT_ID, right_on: dw_ek_kontakt}
+    match_on: CPR_MOR
+    column: diagnosekode
+    operator: startswith_any
+    date_col: CONTACT_DATE
+  sp_procedures: &sp_procedures
+    table: ${paths.input_dir_SP}/Mor - CPMI - Procedurer.csv
+    match_on: MOR_CPR
+    column: ProcedureCode
+    operator: startswith_any
+    date_col: ServiceDatetime
+  lpr2_surgery: &lpr2_surgery
+    table: {table1: "${paths.lpr2_admissions}", table2: "${paths.input_dir_SDS}/t_sksopr.csv", left_on: ADMISSION_ID, right_on: V_RECNUM}
+    match_on: CPR_MOR
+    column: C_OPR
+    operator: startswith_any
+    date_col: D_ODTO
+  lpr2_treatments: &lpr2_treatments
+    table: {table1: "${paths.lpr2_admissions}", table2: "${paths.input_dir_SDS}/t_sksube.csv", left_on: ADMISSION_ID, right_on: V_RECNUM}
+    match_on: CPR_MOR
+    column: C_TILOPR
+    operator: startswith_any
+    date_col: D_ODTO
+  lpr3_surgery: &lpr3_surgery
+    table: {table1: "${paths.lpr3_contacts}", table2: "${paths.input_dir_SDS}/procedurer_kirurgi.csv", left_on: CONTACT_ID, right_on: dw_ek_kontakt}
+    match_on: CPR_MOR
+    column: procedurekode
+    operator: startswith_any
+    date_col: dato_start
+  lpr3_treatments: &lpr3_treatments
+    <<: *lpr3_surgery
+    table: {table1: "${paths.lpr3_contacts}", table2: "${paths.input_dir_SDS}/procedurer_andre.csv", left_on: CONTACT_ID, right_on: dw_ek_kontakt}
+  prescriptions_1: &prescriptions_1
+    table: ${paths.input_dir_SDS}/epikur_1.csv
+    match_on: cpr
+    column: atc
+    operator: startswith_any
+    date_col: eksd
+  prescriptions_2: &prescriptions_2
+    <<: *prescriptions_1
+    table: ${paths.input_dir_SDS}/epikur_2.csv
+  prescriptions_3: &prescriptions_3
+    <<: *prescriptions_1
+    table: ${paths.input_dir_SDS}/epikur_3.csv
+  sp_prescriptions: &sp_prescriptions
+    table: ${paths.input_dir_SP}/Mor - Ordinationer.csv
+    match_on: MOR_CPR
+    column: ATC
+    operator: startswith_any
+    date_col: Ordinationstidspunkt
+
+conditional_criteria:
+  # Twins or more in pregnancy 1, from the birth registers. Those in pregnancy 2 are out in Katia_birth_pairs_v1.yaml
+  - action: exclude
+    conditions:
+      - {<<: *mfr, standard: , column: FLERFOLDSGRAVIDITET, operator: startswith_any, value: [DO30], time_window: at_birth_1}
+      - {<<: *nyfoedte, standard: or, column: AntalBoernIFoedslen, operator: ">", value: 1, time_window: at_birth_1}
+  # DO300 Gemelli in pregnancy 1 or 2
+  - action: exclude
+    conditions:
+      - {<<: *sp_diagnoses, standard: , value: [DO300], time_window: pregnancy_2}
+      - {<<: *lpr2_diagnoses, standard: or, value: [DO300], time_window: pregnancy_2}
+      - {<<: *lpr3_diagnoses, standard: or, value: [DO300], time_window: pregnancy_2}
+      - {<<: *sp_diagnoses, standard: or, value: [DO300], time_window: pregnancy_1}
+      - {<<: *lpr2_diagnoses, standard: or, value: [DO300], time_window: pregnancy_1}
+      - {<<: *lpr3_diagnoses, standard: or, value: [DO300], time_window: pregnancy_1}
+  # DZ340 first pregnancy, or DZ348B parity unknown, in pregnancy 2
+  - action: exclude
+    conditions:
+      - {<<: *sp_diagnoses, standard: , value: [DZ340, DZ348B], time_window: pregnancy_2}
+      - {<<: *lpr2_diagnoses, standard: or, value: [DZ340, DZ348B], time_window: pregnancy_2}
+      - {<<: *lpr3_diagnoses, standard: or, value: [DZ340, DZ348B], time_window: pregnancy_2}
+  # DZ358B pregnancy after an earlier preterm birth, up to birth 2. A code from a later pregnancy does not count
+  - action: exclude
+    conditions:
+      - {<<: *sp_diagnoses, standard: , value: [DZ358B], time_window: up_to_birth_2}
+      - {<<: *lpr2_diagnoses, standard: or, value: [DZ358B], time_window: up_to_birth_2}
+      - {<<: *lpr3_diagnoses, standard: or, value: [DZ358B], time_window: up_to_birth_2}
+  # Cerclage before pregnancy 2: DO343C or a cerclage procedure (codes from preterm_P1_v7)
+  - action: exclude
+    conditions:
+      - {<<: *sp_diagnoses, standard: , value: [DO343C], time_window: before_pregnancy_2}
+      - {<<: *lpr2_diagnoses, standard: or, value: [DO343C], time_window: before_pregnancy_2}
+      - {<<: *lpr3_diagnoses, standard: or, value: [DO343C], time_window: before_pregnancy_2}
+      - {<<: *sp_procedures, standard: or, value: &cerclage [KLDD10A, KLDD10B, KMAB00, KMAB01, KLDD20, KMAB03], time_window: before_pregnancy_2}
+      - {<<: *lpr2_surgery, standard: or, value: *cerclage, time_window: before_pregnancy_2}
+      - {<<: *lpr3_surgery, standard: or, value: *cerclage, time_window: before_pregnancy_2}
+  # Progesterone before pregnancy 2: BKHA1 or a prescription of G03DA04 (codes from preterm_P1_v7)
+  - action: exclude
+    conditions:
+      - {<<: *sp_procedures, standard: , value: [BKHA1], time_window: before_pregnancy_2}
+      - {<<: *lpr2_treatments, standard: or, value: [BKHA1], time_window: before_pregnancy_2}
+      - {<<: *lpr3_treatments, standard: or, value: [BKHA1], time_window: before_pregnancy_2}
+      - {<<: *prescriptions_1, standard: or, value: [G03DA04], time_window: before_pregnancy_2}
+      - {<<: *prescriptions_2, standard: or, value: [G03DA04], time_window: before_pregnancy_2}
+      - {<<: *prescriptions_3, standard: or, value: [G03DA04], time_window: before_pregnancy_2}
+      - {<<: *sp_prescriptions, standard: or, value: [G03DA04], time_window: before_pregnancy_2}
+
+  # True for cases, False for controls
+  - action: add_column
+    name: CASE
+    conditions:
+      - standard:
+        table: population
+        match_on: CPR_MOR
+        column: GA
+        operator: "<="
+        value: 224
+  # The variables that cases and controls are to be matched on, with the year of BIRTHDAY.
+  # SHAK code of the hospital of birth 2. mfr.csv may lack the leading zero, e.g. 516 for 0516
+  - action: add_column
+    name: HOSPITAL
+    conditions:
+      - {<<: *nyfoedte, standard: , retrieve: SHAK_Sygehus, time_window: at_birth_2}
+      - {<<: *mfr, standard: or, retrieve: SYGEHUS, time_window: at_birth_2}
+  # Parity including birth 2. The "> 0" skips unknown parity
+  - action: add_column
+    name: PARITY
+    conditions:
+      - {<<: *nyfoedte, standard: , column: Paritet, operator: ">", value: 0, retrieve: Paritet, time_window: at_birth_2}
+      - {<<: *mfr, standard: or, column: PARITET, operator: ">", value: 0, retrieve: PARITET, time_window: at_birth_2}
