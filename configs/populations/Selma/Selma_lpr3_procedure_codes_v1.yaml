@@ -1,0 +1,36 @@
+# @package _global_
+# Selma step 2 of 4: the LPR3 procedures with a code that Selma_maternal_diagnoses_v1.yaml uses. One row per code.
+# Only these rows are joined to the contacts in Selma_lpr3_events_v1.yaml, to use little memory.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Selma/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+# The key is the code, so the criterion keeps or removes all rows with a code
+population:
+  population_key: CODE
+  deduplication_key: null
+  tables:
+    - table: ${paths.input_dir_SDS}/procedurer_kirurgi.csv
+      columns: {CONTACT_ID: dw_ek_kontakt, CODE: procedurekode, DATE: dato_start}
+    - table: ${paths.input_dir_SDS}/procedurer_andre.csv
+      columns: {CONTACT_ID: dw_ek_kontakt, CODE: procedurekode, DATE: dato_start}
+
+conditional_criteria:
+  # First letters and digits of the codes. A new code in Selma_maternal_diagnoses_v1.yaml must start with one of these
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CODE
+        column: CODE
+        operator: startswith_any
+        value: ["KLCA1", "KLCH", "KLDC"]

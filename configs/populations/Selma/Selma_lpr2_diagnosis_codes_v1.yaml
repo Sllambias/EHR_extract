@@ -1,0 +1,35 @@
+# @package _global_
+# Selma step 2 of 4: the LPR2 diagnoses with a code that Selma_maternal_diagnoses_v1.yaml uses. One row per code.
+# Only these rows are joined to the contacts in Selma_lpr2_events_v1.yaml, to use little memory.
+defaults:
+  - /default@
+  - _self_
+
+paths:
+  input_dir_SDS: /storage/archive/UCPH/DeepFetal/SDS/registers_pseudonymized
+  output_dir: ${oc.env:EHR_EXTRACT_OUTPUTS}/populations/Selma/${hydra:job.config_name}
+  population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
+  discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
+  holdout_csv: null
+
+strict: True
+
+# The key is the code, so the criterion keeps or removes all rows with a code
+population:
+  population_key: CODE
+  deduplication_key: null
+  tables:
+    - table: ${paths.input_dir_SDS}/t_diag.csv
+      columns: {CONTACT_ID: V_RECNUM, CODE: C_DIAG}
+
+conditional_criteria:
+  # First letters and digits of the codes. A new code in Selma_maternal_diagnoses_v1.yaml must start with one of these
+  - action: include
+    conditions:
+      - standard:
+        table: population
+        match_on: CODE
+        column: CODE
+        operator: startswith_any
+        value: ["DB2", "DC", "DD", "DE", "DF2", "DF3", "DG3", "DG4", "DG7", "DI", "DJ4", "DK5", "DK7", "DK90", "DL40", "DM",
+                "DN18", "DN80", "DN96", "DO02", "DO03", "DO1", "DO24", "DO34", "DO98", "DO99", "DQ2", "DQ51", "DZ21", "DZ928"]
