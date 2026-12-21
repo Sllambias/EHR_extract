@@ -14,9 +14,12 @@ from EHR_extract.utils.custom_find_functions import (
 from EHR_extract.utils.utils import load_table, merge_composed_population_tables, merge_population_tables, parse_date
 from sklearn.model_selection import KFold
 
+from EHR_extract.utils.custom_find_functions import find_pregnancies_with_required_views
+
 custom_functions = {
     "find_images_within_time_windows": find_images_within_time_windows,
     "find_images_with_predicted_classes": find_images_with_predicted_classes,
+    "find_pregnancies_with_required_views": find_pregnancies_with_required_views,
     "match_images_with_child": match_images_with_child,
     "match_value_with_child_cpr_on_birthdate": match_value_with_child_cpr_on_birthdate,
 }

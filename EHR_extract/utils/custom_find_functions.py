@@ -870,6 +870,78 @@ def extract_latest_value(
     return main_table
 
 
+def find_pregnancies_with_required_views(
+    table,
+    class_column,
+    image_path_column,
+    population_image_path_column,
+    scan_date_column,
+    required_views,
+    population,
+    population_key_column,
+    scan_selection="first",
+    keep_images="all",
+):
+    """Keep children whose scan(s) contain the required views.
+
+    A scan is one child + one scan date. A scan is complete if, for every group in
+    required_views ({classes: [...], min: k}), it has at least k different classes of that group.
+    scan_selection: "first" -> keep the child if its first scan is complete (cohort F/G);
+                    "any"   -> keep the child if any scan is complete (cohort H).
+    keep_images:    "all"   -> keep all images of kept children;
+                    "complete_scans" -> keep only images from complete scans.
+    """
+    discard_stats = {"n_population_before_discard": len(population)}
+    key, date, path = population_key_column, scan_date_column, population_image_path_column
+
+    preds = load_table(table, columns=[class_column, image_path_column]).select(
+        pl.col(image_path_column).alias(path),
+        pl.col(class_column).cast(pl.Int64, strict=False).alias("_view"),
+    ).unique(subset=path, keep="first")
+
+    scans = (
+        population.select(key, date, path)
+        .join(preds, on=path, how="left")
+        .group_by([key, date])
+        .agg(pl.col("_view").drop_nulls().unique().alias("_views"))
+    )
+    complete = pl.lit(True)
+    for group in required_views:
+        classes = [int(c) for c in group["classes"]]
+        k = int(group.get("min", len(classes)))
+        complete = complete & (pl.col("_views").list.eval(pl.element().is_in(classes)).list.sum() >= k)
+    scans = scans.with_columns(complete.alias("_complete"))
+
+    if scan_selection == "first":
+        first = scans.sort([key, date]).group_by(key, maintain_order=True).first()
+        kept = first.filter(pl.col("_complete")).get_column(key)
+    elif scan_selection == "any":
+        kept = scans.filter(pl.col("_complete")).get_column(key).unique()
+    else:
+        raise ValueError(f"unknown scan_selection: {scan_selection}")
+
+    if keep_images == "all":
+        population = population.filter(pl.col(key).is_in(kept.implode()))
+    elif keep_images == "complete_scans":
+        good = scans.filter(pl.col("_complete") & pl.col(key).is_in(kept.implode())).select(key, date)
+        population = population.join(good, on=[key, date], how="semi")
+    else:
+        raise ValueError(f"unknown keep_images: {keep_images}")
+
+    logging.info(
+        f"find_pregnancies_with_required_views: {population[key].n_unique()} children kept "
+        f"(scan_selection={scan_selection}, keep_images={keep_images})"
+    )
+    discard_stats.update(
+        {
+            "criteria": "find_pregnancies_with_required_views",
+            "discards": "N/A",
+            "n_discards": discard_stats["n_population_before_discard"] - len(population),
+        }
+    )
+    return population, discard_stats
+
+
 def find_images_with_min_mother_age_at_scan(
     population,
     population_key_column,
@@ -895,6 +967,138 @@ def find_images_with_min_mother_age_at_scan(
     )
     return population, discard_stats
 
+
+def _parse_date(col: pl.Expr) -> pl.Expr:
+    """Parse dates written as 2015-03-04 (or with a time) or as 04MAR2015."""
+    s = col.cast(pl.String).str.strip_chars()
+    return pl.coalesce(
+        s.str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False),
+        s.str.to_date("%d%b%Y", strict=False),
+    )
+
+
+def find_mother_lpr2_events(
+    event_table,
+    event_code_column,
+    admission_table,
+    codes,
+    population,
+    population_key_column,
+    mother_key_column="CPR_MOR",
+    birth_date_column="BIRTHDAY",
+    event_date_column="D_INDDTO",
+    event_recnum_column="V_RECNUM",
+    admission_recnum_column="K_RECNUM",
+    admission_person_column="V_CPR",
+    type_column=None,
+    types=None,
+    min_days=-7,
+    max_days=42,
+):
+    """Children whose MOTHER has an LPR2 record with one of the codes, dated min_days..max_days around birth.
+
+    event_table: t_diag (diagnoses) or t_sksube (procedures), joined to admission_table (t_adm) on the record number.
+    The event date is taken from whichever table holds event_date_column (D_INDDTO in t_adm, D_ODTO in t_sksube).
+    Codes match as prefixes, with and without a leading D (DO73 also finds O73...).
+    Returns the set of child IDs (population_key_column).
+    """
+    codes = [str(c) for c in codes]
+    prefixes = list(dict.fromkeys(codes + [c[1:] for c in codes if len(c) > 2 and c[0] == "D" and c[1].isalpha()]))
+    ev_cols = [event_recnum_column, event_code_column] + ([type_column] if type_column else [])
+    adm_cols = [admission_recnum_column, admission_person_column]
+    ev_header = set(pl.read_csv(event_table, n_rows=0, infer_schema=False).columns)
+    if event_date_column in ev_header:
+        ev_cols.append(event_date_column)
+    else:
+        adm_cols.append(event_date_column)
+
+    ev = pl.scan_csv(event_table, infer_schema=False).select(ev_cols)
+    code = pl.col(event_code_column).str.strip_chars().str.to_uppercase()
+    ev = ev.filter(pl.any_horizontal([code.str.starts_with(p) for p in prefixes]))
+    if type_column and types:
+        ev = ev.filter(pl.col(type_column).str.strip_chars().is_in([str(t) for t in types]))
+
+    mothers = (
+        population.select(
+            pl.col(population_key_column),
+            pl.col(mother_key_column).alias("_mother"),
+            _parse_date(pl.col(birth_date_column)).alias("_birth"),
+        )
+        .drop_nulls(["_mother", "_birth"])
+    )
+    adm = pl.scan_csv(admission_table, infer_schema=False).select(adm_cols)
+    hits = (
+        ev.join(adm, left_on=event_recnum_column, right_on=admission_recnum_column, how="inner")
+        .collect()
+        .join(mothers, left_on=admission_person_column, right_on="_mother", how="inner")
+        .with_columns(((_parse_date(pl.col(event_date_column)) - pl.col("_birth")).dt.total_days()).alias("_days"))
+        .filter(pl.col("_days").is_between(min_days, max_days))
+    )
+    matched = set(hits.get_column(population_key_column).unique().to_list())
+    logging.info(f"find_mother_lpr2_events: {len(matched)} children matched for codes {codes}")
+    return matched
+
+
+def find_neonatal_stay(
+    contacts_table,
+    link_table,
+    units,
+    min_days,
+    population,
+    population_key_column,
+    link_key="DW_EK_Nyfoedt",
+    child_id_column="CPRnummer_Barn",
+    unit_column="SHAK_Afsnit",
+    age_column="Alder_Ind_Dage",
+    max_start_age_days=28,
+    first_contact_max_age_days=1,
+    count="nights",
+):
+    """Children with a neonatal stay of at least min_days (LPR3, 2019+).
+
+    count: "nights" (end date - start date, as mfr SENGEDAGE counts bed days; default) or "hours" (end - start time / 24).
+
+    Contacts in the given units that start at age 0..max_start_age_days are summed (end - start, in days),
+    for children who have at least one such contact starting at age 0..first_contact_max_age_days
+    (an admission from birth). Returns the set of child IDs (population_key_column).
+    """
+    units = [str(u) for u in units]
+
+    def ts(d, t):
+        return (
+            pl.col(d).str.slice(0, 10) + " " + pl.col(t).fill_null("00:00:00").str.slice(0, 8)
+        ).str.to_datetime("%Y-%m-%d %H:%M:%S", strict=False)
+
+    k = (
+        pl.scan_csv(contacts_table, infer_schema=False)
+        .select(link_key, unit_column, age_column, "StartDato_Kontakt", "StartTidspunkt_Kontakt",
+                "SlutDato_Kontakt", "SlutTidspunkt_Kontakt")
+        .with_columns(pl.col(age_column).cast(pl.Int32, strict=False).alias("_age"))
+        .filter(pl.col(unit_column).str.strip_chars().is_in(units) & pl.col("_age").is_between(0, max_start_age_days))
+        .with_columns(
+            (
+                (pl.col("SlutDato_Kontakt").str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False)
+                 - pl.col("StartDato_Kontakt").str.slice(0, 10).str.to_date("%Y-%m-%d", strict=False)).dt.total_days()
+                if count == "nights" else
+                (ts("SlutDato_Kontakt", "SlutTidspunkt_Kontakt") - ts("StartDato_Kontakt", "StartTidspunkt_Kontakt"))
+                .dt.total_minutes() / 1440
+            ).alias("_days")
+        )
+        .collect()
+    )
+    from_birth = k.filter(pl.col("_age") <= first_contact_max_age_days).select(link_key).unique()
+    stay = (
+        k.join(from_birth, on=link_key, how="semi")
+        .group_by(link_key)
+        .agg(pl.col("_days").clip(lower_bound=0).sum().alias("_los"))
+        .filter(pl.col("_los") >= min_days)
+    )
+    link = pl.scan_csv(link_table, infer_schema=False).select(link_key, child_id_column).collect()
+    ids = stay.join(link, on=link_key, how="inner").get_column(child_id_column)
+    keys = set(population.get_column(population_key_column).to_list())
+    matched = set(ids.to_list()) & keys
+    logging.info(f"find_neonatal_stay: {len(matched)} children with a neonatal stay >= {min_days} days")
+    return matched
 
 def find_images_in_scan_years(population, population_key_column, year_from=None, year_to=None, scan_date_column="STUDY_DATE"):
     """Keep images with a scan year from year_from to year_to, both included. None is no limit."""

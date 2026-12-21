@@ -6,7 +6,7 @@ import re
 from EHR_extract.utils.paths import get_config_path
 from hydra.core.config_search_path import ConfigSearchPath
 from hydra.plugins.search_path_plugin import SearchPathPlugin
-
+import logging
 
 def check_duplicates(table, population_column):
     duplicates = table[population_column].value_counts().filter(pl.col("count") > 1)
@@ -140,6 +140,11 @@ def load_table(
     )
 
 
+def to_number(col: pl.Expr) -> pl.Expr:
+    """Parse a column as a number; accepts a decimal comma ("7,20") as well as a dot ("7.20")."""
+    return col.cast(pl.String).str.strip_chars().str.replace(",", ".", literal=True).cast(pl.Float64, strict=False)
+
+
 def get_python_operator(operator_str):
     if operator_str == "in":
         return lambda col, val: col.is_in(val)
@@ -156,16 +161,16 @@ def get_python_operator(operator_str):
     elif operator_str == "!=":
         return lambda col, val: col.cast(pl.String) != val
     elif operator_str == ">":
-        return lambda col, val: col.cast(pl.Float64, strict=False) > val
+        return lambda col, val: to_number(col) > val
     elif operator_str == "<":
-        return lambda col, val: col.cast(pl.Float64, strict=False) < val
+        return lambda col, val: to_number(col) < val
     elif operator_str == ">=":
-        return lambda col, val: col.cast(pl.Float64, strict=False) >= val
+        return lambda col, val: to_number(col) >= val
     elif operator_str == "<=":
-        return lambda col, val: col.cast(pl.Float64, strict=False) <= val
+        return lambda col, val: to_number(col) <= val
     elif operator_str == "between":
         # Inclusive range: value is [low, high]
-        return lambda col, val: col.cast(pl.Float64, strict=False).is_between(val[0], val[1], closed="both")
+        return lambda col, val: to_number(col).is_between(val[0], val[1], closed="both")
     elif operator_str == "not_null":
         return lambda col, val: col.is_not_null()
     elif operator_str == "startswith_any":
@@ -179,7 +184,7 @@ def get_python_operator(operator_str):
 
 
 def filter_numeric_rows(table, column):
-    table = table.with_columns(parsed=pl.col(column).cast(pl.Float64, strict=False))
+    table = table.with_columns(parsed=to_number(pl.col(column)))
     table = table.filter(pl.col("parsed").is_not_null())
     table = table.drop("parsed")
     return table
@@ -458,3 +463,29 @@ if __name__ == "__main__":
             print(f"skipping case. Due to error: {e}")
 
         print(resampled_physical_delta_x, resampled_physical_delta_y)
+
+
+def make_shared_keys_unique(population, key, mother_key, id_from, min_mothers=10, prefix="SB"):
+    """Some registers give one placeholder ID to many children (e.g. stillbirths in mfr before 2019).
+    A real child ID never has more than one mother, so a key value seen with at least `min_mothers`
+    different mothers is a placeholder. Its rows get a synthetic ID: prefix + the `id_from` values."""
+    groups = (
+        population.filter(pl.col(key).is_not_null() & pl.col(mother_key).is_not_null())
+        .group_by(key)
+        .agg(pl.col(mother_key).n_unique().alias("_n_mothers"))
+    )
+    shared = groups.filter(pl.col("_n_mothers") >= min_mothers)
+    if shared.height == 0:
+        logging.info(f"make_shared_keys_unique: no {key} value with >= {min_mothers} mothers")
+        return population
+    is_shared = pl.col(key).is_in(shared[key].implode())
+    n_rows = population.filter(is_shared).height
+    new_id = pl.concat_str(
+        [pl.lit(prefix)] + [pl.col(c).cast(pl.Utf8).str.slice(0, 10) for c in id_from], separator="_"
+    )
+    population = population.with_columns(pl.when(is_shared).then(new_id).otherwise(pl.col(key)).alias(key))
+    logging.info(
+        f"make_shared_keys_unique: {shared.height} placeholder {key} value(s) "
+        f"(mothers per value: {shared['_n_mothers'].to_list()}); {n_rows} rows got a synthetic ID ({prefix}_...)"
+    )
+    return population

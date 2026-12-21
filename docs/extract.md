@@ -201,6 +201,8 @@ conditional_criteria:
         time_window: birth_to_day_28
 ```
 
+Rows with an empty or unreadable date, and IDs with an empty bound column, never match. Example:
+[`configs/testing/test_extract_time_window.yaml`](../configs/testing/test_extract_time_window.yaml).
 Rows with an empty or unreadable date, and IDs with an empty bound column, never match.
 
 ### Custom conditions

@@ -45,7 +45,12 @@ load_dotenv()
 Plugins.instance().register(RecursiveSearchpathPlugin)
 
 
+from EHR_extract.utils.custom_find_functions import find_pregnancies_with_required_views, find_mother_lpr2_events, find_neonatal_stay
+
 custom_functions = {
+    "find_pregnancies_with_required_views": find_pregnancies_with_required_views,
+    "find_mother_lpr2_events": find_mother_lpr2_events,
+    "find_neonatal_stay": find_neonatal_stay,
     "find_close_births": find_close_births,
     "find_images_within_time_windows": find_images_within_time_windows,
     "find_images_with_one_region": find_images_with_one_region,
@@ -88,6 +93,7 @@ def handle_standard_condition(condition, population, population_key_column, popu
         table = population.clone()
     else:
         columns = [condition.match_on, condition.get("column"), condition.get("retrieve"), condition.get("date_col")]
+        columns = list(dict.fromkeys(columns + [f.column for f in (condition.get("filters") or [])]))
         table = load_table(condition.table, strict=strict, columns=columns)
     logging.debug(
         f"Table rows / unique IDs total: {len(table)} / {table[condition.match_on].n_unique()} \
@@ -108,6 +114,20 @@ def handle_standard_condition(condition, population, population_key_column, popu
         logging.debug(
             f"Table rows / unique IDs matching population IDs: {len(table)} / {table[condition.match_on].n_unique()} \
                 after filtering on {condition.column} {condition.operator} {condition.value}"
+        )
+
+    # Extra row-level filters, applied to the same rows as the operator (e.g. diagnosis type A or B)
+    for f in condition.get("filters") or []:
+        py_operator = get_python_operator(f.operator)
+        value = f.get("value")
+        if OmegaConf.is_config(value):
+            value = OmegaConf.to_container(value)
+        if f.operator in [">", "<", ">=", "<="]:
+            table = filter_numeric_rows(table, f.column)
+        table = table.filter(py_operator(pl.col(f.column), value))
+        logging.debug(
+            f"Table rows / unique IDs: {len(table)} / {table[condition.match_on].n_unique()} \
+                after filter {f.column} {f.operator} {value}"
         )
 
     if condition.get("time_window", None) is not None:
@@ -307,6 +327,9 @@ def main(cfg: DictConfig) -> None:
         population = merge_composed_population_tables(
             population, cfg.population.population_key, cfg.population.composed_tables
         )
+    if cfg.population.get("unique_shared_keys", None) is not None:
+        from EHR_extract.utils.utils import make_shared_keys_unique
+        population = make_shared_keys_unique(population, **cfg.population.unique_shared_keys)
     if cfg.population.deduplication_key is not None:
         population = deduplicate_on_key(population, population_key=cfg.population.deduplication_key)
     population, discards = extract_from_cfg(cfg, population=population)
