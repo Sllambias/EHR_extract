@@ -12,7 +12,7 @@ paths:
   population_save_path: ${paths.output_dir}/${hydra:job.config_name}_population
   discards_save_path: ${paths.output_dir}/${hydra:job.config_name}_discards
   input_dir_img_db: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/tables/database_snapshots
-  img_sequence_predictions: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_output.csv
+  img_sequence_predictions: ${oc.env:EHR_EXTRACT_DATA}/ultrasound/foundation_model_path_update/derived_data/PN_CompleteV1/PN_CompleteV1_cls_outputs.csv
   # Set to a test_split_*.csv to also write _train.csv / _test.csv. null = only _train_and_test.csv.
   holdout_csv: null
 
@@ -48,7 +48,7 @@ conditional_criteria:
     conditions:
       - standard:            # `standard: null` = first condition of the group
         table: ${paths.input_dir_SDS}/mfr.csv
-        match_on: CPRnummer_Barn
+        match_on: CPR_BARN
         column: FLERFOLDSGRAVIDITET
         operator: not missing    # if it has a code then the indicator is true
         value:
@@ -58,7 +58,7 @@ conditional_criteria:
           table2: ${paths.input_dir_SDS}/nyfoedte.csv
           left_on: DW_EK_Foedsel
           right_on: DW_EK_Foedsel
-        match_on: CPR_BARN
+        match_on: CPRnummer_Barn
         column: DiagnoseKode
         operator: startswith_any
         value: [DO30, DO31, DO430C] # Last code is the whole code, but is rare so it should not be expensive to run
@@ -68,19 +68,25 @@ conditional_criteria:
           table2: ${paths.input_dir_SDS}/nyfoedte.csv
           left_on: DW_EK_Foedsel
           right_on: DW_EK_Foedsel
-        match_on: CPR_BARN
+        match_on: CPRnummer_Barn
         column: SenereAfkraeftet
         operator: "!="
         value: "Ja"
 
 imaging_table:
-  table: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
+  table:
+    table1: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
+    table2: ${paths.img_sequence_predictions}
+    left_on: file_path
+    right_on: file_path
   columns:
-    CPR_MOR: phair_hash    # must match the population's maternal ID column
+    CPR_MOR: phair_hash
     FILE_PATH: file_path
     STUDY_DATE: study_date
     PDX: physical_delta_x
     PDY: physical_delta_y
+    PRED_CLASS: max_pred
+    MAX_PRED_LABEL: max_pred_label
     NO_OCR_FILE_PATH: no_ocr_preprocessed_file_path
 
 # Applied in order, after imaging_table. These filter images, not just IDs.
@@ -93,9 +99,9 @@ imaging_matching_criteria:
       population_delivery_date_column: BIRTHDAY
       population_ga_in_days_at_delivery_column: GA
       min_diff_days_scan_to_delivery: 0
-      max_diff_days_scan_to_delivery: 210
-      min_ga_in_days_at_scan: 72 
-      max_ga_in_days_at_scan: 102
+      max_diff_days_scan_to_delivery: 240
+      min_ga_in_days_at_scan: 71
+      max_ga_in_days_at_scan: 103
       # Adds the columns scan_to_delivery and ga_at_scan (days)
       add_columns: True
   # Keep only images a classifier labelled as first-trimester images.
