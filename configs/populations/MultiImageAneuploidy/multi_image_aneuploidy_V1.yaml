@@ -79,6 +79,9 @@ imaging_table:
     CPR_MOR: phair_hash    # must match the population's maternal ID column
     FILE_PATH: file_path
     STUDY_DATE: study_date
+    PDX: physical_delta_x
+    PDY: physical_delta_y
+    NO_OCR_FILE_PATH: no_ocr_preprocessed_file_path
 
 # Applied in order, after imaging_table. These filter images, not just IDs.
 imaging_matching_criteria:
@@ -93,6 +96,8 @@ imaging_matching_criteria:
       max_diff_days_scan_to_delivery: 210
       min_ga_in_days_at_scan: 72 
       max_ga_in_days_at_scan: 102
+      # Adds the columns scan_to_delivery and ga_at_scan (days)
+      add_columns: True
   # Keep only images a classifier labelled as first-trimester images.
   - function: find_images_with_predicted_classes
     args:
