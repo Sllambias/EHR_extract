@@ -43,9 +43,8 @@ population:
 # Applied in order. Each criterion keeps (include) or drops (exclude) the IDs it matches,
 # or keeps everyone and adds a column (add_column).
 conditional_criteria:
-  # Add muiltiple fetus pregnancy indicator as a column; empty where nyfoedte.csv has none.
-  - action: add_column
-    name: multi_fetus_pregnancy
+  # Exclude pregnancies with multiple fetuses.
+  - action: exclude
     conditions:
       - standard:            # `standard: null` = first condition of the group
         table: ${paths.input_dir_SDS}/mfr.csv
@@ -73,15 +72,6 @@ conditional_criteria:
         column: SenereAfkraeftet
         operator: "!="
         value: "Ja"
-  # Exclude pregnancies with multiple fetuses.
-  - action: exclude
-    conditions:
-      - standard:
-        table: population    # "population" = the table built above; otherwise a path
-        match_on: CPR_BARN
-        column: multi_fetus_pregnancy
-        operator: is_true
-        value:
 
 imaging_table:
   table: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
