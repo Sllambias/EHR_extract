@@ -75,7 +75,7 @@ conditional_criteria:
 
 imaging_table:
   table:
-    table1: ${paths.input_dir_img_db}/all_images_2026-06-23.csv
+    table1: ${paths.input_dir_img_db}/all_images_2026-11-11.csv
     table2: ${paths.img_sequence_predictions}
     left_on: file_path
     right_on: file_path
